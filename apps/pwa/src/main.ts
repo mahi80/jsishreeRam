@@ -379,6 +379,22 @@ $('askBtn').addEventListener('click', () => {
   setPending('Thinking…');
   send({ t: 'answer.request', withFrame: false });
 });
+/**
+ * Remote shutter. The phone asks the LAPTOP to screenshot itself and solve
+ * what is on it, so your hands never move to the laptop keyboard mid-call.
+ * The phone cannot screenshot its own screen - Android Chrome has no
+ * getDisplayMedia - so this is the only way to get a screen into the model
+ * without touching the machine being shared.
+ */
+$('shotBtn').addEventListener('click', () => {
+  if (ws?.readyState !== WebSocket.OPEN) {
+    setPending('Not connected to the laptop.');
+    return;
+  }
+  setPending('Capturing the laptop screen…');
+  send({ t: 'answer.request', withFrame: true });
+});
+
 $('camBtn').addEventListener('click', () => void openCamera(null));
 $('camCancel').addEventListener('click', closeCamera);
 $('camShoot').addEventListener('click', () => void shoot());

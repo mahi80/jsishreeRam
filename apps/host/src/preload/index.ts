@@ -37,6 +37,11 @@ const api = {
   screenshot: () => ipcRenderer.invoke('session:screenshot'),
   kick: (id: string) => ipcRenderer.invoke('device:kick', id),
 
+  // capture targets (screens and individual windows)
+  listTargets: (): Promise<{ id: string; name: string; kind: string }[]> =>
+    ipcRenderer.invoke('capture:targets'),
+  setTarget: (id: string) => ipcRenderer.invoke('capture:setTarget', id),
+
   // keys - write-only from the renderer's point of view
   setKey: (provider: string, key: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('keys:set', provider, key),
@@ -54,6 +59,13 @@ const api = {
     return () => ipcRenderer.off('capture:stop', h);
   },
   sendPcm: (source: string, buf: ArrayBuffer) => ipcRenderer.send('capture:pcm', source, buf),
+  onCaptureFrame: (cb: (name: string) => void) => {
+    const h = (_e: unknown, n: string) => cb(n);
+    ipcRenderer.on('capture:frame', h);
+    return () => ipcRenderer.off('capture:frame', h);
+  },
+  sendFrame: (buf: ArrayBuffer) => ipcRenderer.send('capture:frameResult', buf),
+  frameFailed: (reason: string) => ipcRenderer.send('capture:frameError', reason),
   captureLog: (line: string) => ipcRenderer.send('capture:log', line),
 };
 

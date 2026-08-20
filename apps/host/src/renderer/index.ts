@@ -72,6 +72,27 @@ $('practice').addEventListener('change', (e) =>
   window.ic.setPractice((e.target as HTMLInputElement).checked),
 );
 
+async function refreshTargets(): Promise<void> {
+  const sel = $('target') as HTMLSelectElement;
+  const keep = sel.value;
+  const targets = await window.ic.listTargets();
+  sel.innerHTML =
+    '<option value="screen">Active screen</option>' +
+    targets
+      .filter((t) => t.kind === 'window')
+      .map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}</option>`)
+      .join('');
+  // A window id changes when its app restarts, so a stale pick is normal -
+  // fall back to the screen rather than silently capturing the wrong thing.
+  sel.value = Array.from(sel.options).some((o) => o.value === keep) ? keep : 'screen';
+}
+
+$('refreshTargets').addEventListener('click', () => void refreshTargets());
+$('target').addEventListener('change', (e) =>
+  window.ic.setTarget((e.target as HTMLSelectElement).value),
+);
+void refreshTargets();
+
 // pairing
 $('newPair').addEventListener('click', async () => {
   const r = await window.ic.newPairing();

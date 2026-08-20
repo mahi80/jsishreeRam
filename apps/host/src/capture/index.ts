@@ -146,3 +146,52 @@ window.ic.onCaptureStart(async (channels: string[]) => {
 });
 
 window.ic.onCaptureStop(() => stopAll());
+
+/**
+ * One-shot frame grab of a specific window.
+ *
+ * A window's desktopCapturer thumbnail comes back EMPTY on Windows at every
+ * size, so the only way to screenshot one is to open a real capture stream and
+ * take a single frame. Main has already armed the target, so getDisplayMedia
+ * here resolves to that exact window rather than a picker.
+ */
+window.ic.onCaptureFrame(async (name: string) => {
+  let stream: MediaStream | null = null;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    const v = document.createElement('video');
+    v.srcObject = stream;
+    v.muted = true;
+    await v.play();
+
+    // Wait for a real painted frame. Reading immediately after play() gives a
+    // 0x0 or black canvas - the stream exists before any frame has arrived.
+    await new Promise<void>((resolve) => {
+      if (typeof v.requestVideoFrameCallback === 'function') {
+        v.requestVideoFrameCallback(() => resolve());
+        setTimeout(resolve, 1500); // belt and braces on older paths
+      } else {
+        setTimeout(resolve, 500);
+      }
+    });
+
+    if (!v.videoWidth || !v.videoHeight) throw new Error('capture produced no frame');
+
+    // Clamp the LONGER edge - a tall window would otherwise be upscaled.
+    const longest = Math.max(v.videoWidth, v.videoHeight);
+    const ratio = Math.min(1, 1280 / longest);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(v.videoWidth * ratio);
+    canvas.height = Math.round(v.videoHeight * ratio);
+    canvas.getContext('2d')!.drawImage(v, 0, 0, canvas.width, canvas.height);
+
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.82));
+    if (!blob) throw new Error('failed to encode frame');
+    window.ic.sendFrame(await blob.arrayBuffer());
+    log(`captured window "${name}" ${canvas.width}x${canvas.height}`);
+  } catch (e) {
+    window.ic.frameFailed(e instanceof Error ? e.message : String(e));
+  } finally {
+    stream?.getTracks().forEach((t) => t.stop());
+  }
+});

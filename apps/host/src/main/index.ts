@@ -10,6 +10,8 @@ import { startServer, type ServerHandle } from './net/server.ts';
 import { interfaceSignature, qrCandidates } from './net/interfaces.ts';
 import { SecretStore, redactSecrets } from './secrets/store.ts';
 import { Session } from './session.ts';
+import { listTargets } from './capture/targets.ts';
+import { armedSource, deliverFrame, failFrame } from './capture/frame.ts';
 
 /**
  * Ambient provider keys are deleted before anything can read them. An inherited
@@ -132,6 +134,14 @@ app.whenReady().then(async () => {
    */
   electronSession.defaultSession.setDisplayMediaRequestHandler(
     (_request, callback) => {
+      // ONE handler, two very different callers. When a frame capture is
+      // armed, this request is a screenshot of a specific window and must NOT
+      // carry loopback audio; otherwise it is the continuous audio capture.
+      const frameTarget = armedSource();
+      if (frameTarget) {
+        callback({ video: frameTarget });
+        return;
+      }
       desktopCapturer
         .getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } })
         .then((sources) => {
@@ -153,7 +163,11 @@ app.whenReady().then(async () => {
         log(`${msg.name} joined [${msg.caps.join(', ')}]`);
         sessionObj?.broadcastConsent();
       } else if (msg.t === 'answer.request') {
-        sessionObj?.answerNow(msg.question);
+        // withFrame means "capture my laptop and solve what is on it" - the
+        // phone becomes the remote shutter, so your hands never go near the
+        // laptop keyboard mid-interview.
+        if (msg.withFrame) void sessionObj?.answerFromScreen();
+        else sessionObj?.answerNow(msg.question);
       } else if (msg.t === 'capture.declined') {
         log(`capture declined by ${d.name}: ${msg.reason}`);
       }
@@ -164,7 +178,7 @@ app.whenReady().then(async () => {
     },
   });
 
-  sessionObj = new Session({ hub, secrets, log });
+  sessionObj = new Session({ hub, secrets, log, captureWindow: () => captureWindow });
 
   createMainWindow();
   createCaptureWindow();
@@ -249,6 +263,13 @@ ipcMain.handle('session:practice', (_e, on: boolean) => sessionObj?.setPracticeM
 ipcMain.handle('session:answerNow', () => sessionObj?.answerNow());
 ipcMain.handle('session:screenshot', () => sessionObj?.answerFromScreen());
 ipcMain.handle('device:kick', (_e, id: string) => hub?.kick(id));
+ipcMain.handle('capture:targets', () => listTargets());
+ipcMain.handle('capture:setTarget', (_e, id: string) => {
+  sessionObj?.setCaptureTarget(id);
+  pushStatus();
+});
+ipcMain.on('capture:frameResult', (_e, buf: ArrayBuffer) => deliverFrame(Buffer.from(buf)));
+ipcMain.on('capture:frameError', (_e, reason: string) => failFrame(reason));
 ipcMain.handle('log:all', () => logLines);
 
 /** Audio frames from the hidden capture renderer. */

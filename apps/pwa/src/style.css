@@ -130,9 +130,12 @@ footer {
 }
 footer button {
   flex: 1;
-  padding: .85rem;
+  min-width: 0;
+  padding: .85rem .4rem;
   font: inherit;
+  font-size: .92rem;
   font-weight: 600;
+  white-space: nowrap;
   background: #242424;
   color: var(--fg);
   border: 1px solid var(--line);

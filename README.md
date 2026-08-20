@@ -58,8 +58,27 @@ npm start         # or: npm run dev
    the CA from the URL shown (see M0 below).
 3. **Session** tab — tick the channels, start. The laptop shows status only;
    answers appear on the phone.
-4. **Ctrl+Shift+S** anywhere captures the screen and sends a worked solution to
-   the phone. Nothing is drawn on the laptop, so nothing appears in a screen share.
+4. **Ctrl+Shift+S** anywhere captures and sends a worked solution to the phone.
+   Nothing is drawn on the laptop, so nothing appears in a screen share.
+   The phone's **Laptop screen** button fires the same capture remotely, so your
+   hands never move to the laptop keyboard.
+
+### Screenshot targets
+
+Session tab → *Screenshot target*. Either the whole active screen (the display
+your cursor is on) or a single application window, e.g. just the Chrome tab with
+the coding problem.
+
+Worth knowing: on Windows a window's `desktopCapturer` **thumbnail comes back
+empty at every size** — verified from 1920×1080 down to 150×150. Screens work
+that way, windows do not. So a window is captured by opening a real capture
+stream and taking one frame, which is why window capture needs the hidden
+renderer and full-screen capture does not.
+
+> **A screenshot ships whatever is on screen to the model.** During development
+> a test capture caught a provider console with an API key visible in plaintext,
+> and that key had to be revoked. Check what is on the target before you fire,
+> and prefer a specific window over the whole screen.
 
 ### What each device does
 

@@ -15,7 +15,8 @@ import { transcribe, looksHallucinated, AsrError } from './llm/asr.ts';
 import { generateAnswer, AnswerError } from './llm/answer.ts';
 import type { Hub } from './net/hub.ts';
 import type { SecretStore } from './secrets/store.ts';
-import { captureActiveScreen, normalizeFrame, type CapturedFrame } from './capture/screen.ts';
+import { normalizeFrame, type CapturedFrame } from './capture/screen.ts';
+import { captureTarget } from './capture/frame.ts';
 
 /**
  * The pipeline, wired end to end.
@@ -33,6 +34,8 @@ export interface SessionOptions {
   hub: Hub;
   secrets: SecretStore;
   log(line: string): void;
+  /** The hidden renderer that owns capture streams. Windows need a stream. */
+  captureWindow?: () => import('electron').BrowserWindow | null;
 }
 
 export interface CostLedger {
@@ -84,6 +87,9 @@ export class Session {
    * then does nothing, which is exactly how this surfaced in testing.
    */
   private practiceMode = false;
+  /** desktopCapturer id, or null for "whichever screen the cursor is on". */
+  private captureTargetId: string | null = null;
+  private captureTargetName = 'Active screen';
   private asrPrompt = buildAsrPrompt();
 
   private inFlight: AbortController | null = null;
@@ -99,11 +105,13 @@ export class Session {
   };
 
   private ticker: NodeJS.Timeout | null = null;
+  private readonly captureWindow: () => import('electron').BrowserWindow | null;
 
   constructor(opts: SessionOptions) {
     this.hub = opts.hub;
     this.secrets = opts.secrets;
     this.log = opts.log;
+    this.captureWindow = opts.captureWindow ?? (() => null);
   }
 
   // -------------------------------------------------------------------------
@@ -166,6 +174,16 @@ export class Session {
     // The profile is the best source of the jargon Whisper will otherwise
     // mangle, so it feeds the ASR prompt as well as the answer prompt.
     this.asrPrompt = buildAsrPrompt(p);
+  }
+
+  setCaptureTarget(id: string, name?: string): void {
+    this.captureTargetId = id && id !== 'screen' ? id : null;
+    this.captureTargetName = name ?? (this.captureTargetId ? id : 'Active screen');
+    this.log(`capture target: ${this.captureTargetName}`);
+  }
+
+  get captureTarget(): { id: string | null; name: string } {
+    return { id: this.captureTargetId, name: this.captureTargetName };
   }
 
   setPracticeMode(on: boolean): void {
@@ -334,11 +352,26 @@ export class Session {
   /** Ctrl+Shift+S: capture the screen and solve what is on it. */
   async answerFromScreen(): Promise<void> {
     try {
-      const frame = await captureActiveScreen({ maxEdge: 1280, quality: 80 });
-      this.log(`captured ${frame.width}x${frame.height} (${(frame.data.length / 1024) | 0} KB)`);
+      const frame = await captureTarget({
+        targetId: this.captureTargetId ?? undefined,
+        captureWindow: this.captureWindow(),
+      });
+      // Log WHAT was captured. A screenshot ships whatever is on screen to the
+      // model, so it must never be ambiguous which surface just left the machine.
+      this.log(
+        `captured "${this.captureTargetName}" ${frame.width}x${frame.height} ` +
+          `(${(frame.data.length / 1024) | 0} KB)`,
+      );
       await this.answer('Solve the problem shown on screen.', 'frame', frame);
     } catch (e) {
-      this.log(`screen capture failed: ${String(e)}`);
+      const msg = e instanceof Error ? e.message : String(e);
+      this.log(`screen capture failed: ${msg}`);
+      this.hub.broadcast({
+        t: 'answer.end',
+        answerId: 'none',
+        reason: 'error',
+        detail: `Could not capture the screen: ${msg}`,
+      });
     }
   }
 
