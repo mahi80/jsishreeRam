@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M0 Secure Context Spike</title>
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --fg:#111; --mut:#666; --line:#e5e5e5; --ok:#15803d; --bad:#b91c1c; --warn:#b45309; --card:#f8f8f8; }
+  @media (prefers-color-scheme:dark){ :root{ --bg:#0d0d0d;--fg:#f0f0f0;--mut:#999;--line:#262626;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24;--card:#171717; } }
+  *{box-sizing:border-box}
+  body{margin:0;padding:1.25rem;font:17px/1.55 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg)}
+  h1{font-size:1.35rem;margin:0 0 .25rem}
+  p.sub{color:var(--mut);margin:0 0 1.25rem;font-size:.9rem}
+  .row{display:flex;gap:.75rem;align-items:flex-start;padding:.8rem 0;border-bottom:1px solid var(--line)}
+  .dot{flex:0 0 auto;width:1.4rem;text-align:center;font-size:1.1rem;line-height:1.5}
+  .k{font-weight:600}
+  .v{color:var(--mut);font-size:.85rem;word-break:break-word;font-family:ui-monospace,monospace;margin-top:.15rem}
+  .ok{color:var(--ok)} .bad{color:var(--bad)} .warn{color:var(--warn)}
+  button{width:100%;padding:1rem;margin:.5rem 0;font-size:1rem;font-weight:600;border:0;border-radius:.6rem;background:#2563eb;color:#fff}
+  button:disabled{opacity:.45}
+  #verdict{margin:1.25rem 0;padding:1rem;border-radius:.6rem;background:var(--card);border-left:4px solid var(--mut);font-weight:600}
+  code{background:var(--card);padding:.1rem .3rem;border-radius:.25rem;font-size:.85em}
+</style>
+
+<h1>M0 — Secure context spike</h1>
+<p class="sub">Does this phone get camera + mic on a LAN origin?</p>
+
+<div id="verdict">Running checks…</div>
+<div id="out"></div>
+
+<button id="mic">Test microphone</button>
+<button id="cam">Test rear camera (timed)</button>
+<button id="ws">Test WebSocket</button>
+
+<script>
+const out = document.getElementById('out');
+const verdict = document.getElementById('verdict');
+
+function row(key, ok, detail) {
+  const cls = ok === true ? 'ok' : ok === false ? 'bad' : 'warn';
+  const mark = ok === true ? '✓' : ok === false ? '✗' : '○';
+  const el = document.createElement('div');
+  el.className = 'row';
+  el.innerHTML = `<div class="dot ${cls}">${mark}</div><div><div class="k">${key}</div><div class="v">${detail}</div></div>`;
+  out.appendChild(el);
+  return el;
+}
+
+// --- static checks, run immediately -----------------------------------------
+const secure = window.isSecureContext;
+const mdPresent = typeof navigator.mediaDevices !== 'undefined';
+
+row('window.isSecureContext', secure, String(secure));
+row('navigator.mediaDevices', mdPresent, mdPresent ? 'defined' : 'undefined — mic and camera are impossible here');
+row('getUserMedia', mdPresent && !!navigator.mediaDevices.getUserMedia,
+    mdPresent && navigator.mediaDevices.getUserMedia ? 'available' : 'missing');
+row('serviceWorker', 'serviceWorker' in navigator,
+    'serviceWorker' in navigator ? 'available (PWA install possible)' : 'unavailable');
+row('origin', null, location.origin);
+row('userAgent', null, navigator.userAgent);
+
+if (secure && mdPresent) {
+  verdict.style.borderLeftColor = 'var(--ok)';
+  verdict.innerHTML = '<span class="ok">SECURE CONTEXT OK.</span> This trust tier works — tap the buttons to confirm the hardware actually opens.';
+} else {
+  verdict.style.borderLeftColor = 'var(--bad)';
+  verdict.innerHTML = '<span class="bad">NOT A SECURE CONTEXT.</span> Camera and mic are unavailable. Display-only works. Try the next trust tier.';
+  document.getElementById('mic').disabled = true;
+  document.getElementById('cam').disabled = true;
+}
+
+// --- interactive checks ------------------------------------------------------
+document.getElementById('mic').onclick = async () => {
+  const t0 = performance.now();
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const ms = Math.round(performance.now() - t0);
+    const track = s.getAudioTracks()[0];
+    row('Microphone', true, `opened in ${ms}ms — "${track.label || 'unlabelled'}"`);
+    s.getTracks().forEach(t => t.stop());
+  } catch (e) {
+    row('Microphone', false, `${e.name}: ${e.message}`);
+  }
+};
+
+document.getElementById('cam').onclick = async () => {
+  // Timing matters: this is the number that decides whether a 2500ms
+  // capture deadline is survivable, or whether it must be ~8000ms.
+  const t0 = performance.now();
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 } }
+    });
+    const tOpen = Math.round(performance.now() - t0);
+    const v = document.createElement('video');
+    v.srcObject = s; v.muted = true; v.playsInline = true;
+    await v.play();
+    await new Promise(r => v.requestVideoFrameCallback ? v.requestVideoFrameCallback(r) : setTimeout(r, 300));
+    const tFrame = Math.round(performance.now() - t0);
+    const st = s.getVideoTracks()[0].getSettings();
+    row('Rear camera', true,
+        `stream ${tOpen}ms, first frame ${tFrame}ms @ ${st.width}x${st.height} (${st.facingMode||'?'})`);
+    row('Capture deadline', tFrame < 2500 ? true : null,
+        tFrame < 2500 ? `${tFrame}ms — 2500ms deadline is survivable`
+                      : `${tFrame}ms — confirms the 8000ms deadline; 2500ms would have expired on warm-up`);
+    s.getTracks().forEach(t => t.stop());
+  } catch (e) {
+    row('Rear camera', false, `${e.name}: ${e.message}`);
+  }
+};
+
+document.getElementById('ws').onclick = () => {
+  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/';
+  const t0 = performance.now();
+  let ws;
+  try { ws = new WebSocket(url); } catch (e) { return row('WebSocket', false, e.message); }
+  const timer = setTimeout(() => { row('WebSocket', false, 'timed out after 8s — possible AP isolation'); ws.close(); }, 8000);
+  ws.onopen = () => ws.send('ping');
+  ws.onmessage = (ev) => {
+    const d = JSON.parse(ev.data);
+    if (d.t !== 'echo') return;
+    clearTimeout(timer);
+    row('WebSocket', true, `echo round-trip ${Math.round(performance.now() - t0)}ms via ${url}`);
+    ws.close();
+  };
+  ws.onerror = () => { clearTimeout(timer); row('WebSocket', false, `failed to connect to ${url}`); };
+};
+</script>

@@ -1,0 +1,10 @@
+node_modules/
+certs/
+*.log
+dist/
+out/
+release/
+.env
+.env.*
+!.env.example
+secrets.enc
