@@ -43,6 +43,7 @@ const api = {
   setTarget: (id: string) => ipcRenderer.invoke('capture:setTarget', id),
   testCapture: (): Promise<{ ok: boolean; info: string }> => ipcRenderer.invoke('capture:test'),
   forgetDevices: () => ipcRenderer.invoke('pair:forget'),
+  setHotkey: (accel: string) => ipcRenderer.invoke('hotkey:set', accel),
 
   // keys - write-only from the renderer's point of view
   setKey: (provider: string, key: string): Promise<{ ok: boolean; error?: string }> =>

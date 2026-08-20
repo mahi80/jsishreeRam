@@ -30,6 +30,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 let ws: WebSocket | null = null;
 let reconnectDelay = 500;
 let currentAnswerId: string | null = null;
+let sawFirstDelta = false;
 const acc = { quick: '', points: '', code: '', detail: '' };
 
 // -----------------------------------------------------------------------------
@@ -266,20 +267,25 @@ function handle(msg: ServerMsg): void {
 
     case 'answer.start':
       currentAnswerId = msg.answerId;
+      sawFirstDelta = false;
       resetAnswer(msg.question);
+      // Hold a thinking pulse until the first token. A vision answer is ~4s to
+      // first token, and a blank body during that gap reads as a dead button
+      // and gets re-pressed - which used to abort the very answer being awaited.
+      $('quick').textContent = msg.model === 'reading screenshot' ? 'Reading the screen…' : 'Thinking…';
+      $('quick').classList.add('thinking');
       break;
 
     case 'answer.delta': {
       if (msg.answerId !== currentAnswerId) break;
-      // Wire format is " <section> <text>" - a leading space, the section
-      // name, a space, then the text. Split on the FIRST two spaces only, so
-      // the text itself keeps its own spaces.
-      const first = msg.text.indexOf(' ', 1);
-      const second = msg.text.indexOf(' ', first + 1);
-      const section = msg.text.slice(first + 1, second) as keyof typeof acc;
-      const text = msg.text.slice(second + 1);
-      if (section in acc) {
-        acc[section] += text;
+      if (!sawFirstDelta) {
+        sawFirstDelta = true;
+        $('quick').textContent = '';
+        $('quick').classList.remove('thinking');
+      }
+      // The section is an explicit field now, not packed into the text.
+      if (msg.section in acc) {
+        acc[msg.section] += msg.text;
         renderSections();
       }
       break;
@@ -296,6 +302,10 @@ function handle(msg: ServerMsg): void {
       } else if (msg.reason === 'error') {
         $('question').textContent = 'Could not answer';
         $('quick').textContent = msg.detail ?? 'Something went wrong.';
+      } else if (msg.reason === 'superseded' && !sawFirstDelta) {
+        // Aborted before any text arrived. Say so rather than leaving the
+        // question hanging over an empty body - that was the blank screen.
+        $('quick').textContent = 'Replaced by a newer request.';
       }
       break;
 

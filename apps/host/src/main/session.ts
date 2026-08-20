@@ -1,576 +1,628 @@
-import { randomUUID } from 'node:crypto';
-import {
-  Chunker,
-  Segmenter,
-  TierPolicy,
-  TranscriptRing,
-  TurnGate,
-  type AudioSource,
-  type CapturedUtterance,
-  type Chunk,
-  type Tier,
-} from '@ic/core';
-import { buildAsrPrompt } from '@ic/core';
-import { transcribe, looksHallucinated, AsrError } from './llm/asr.ts';
-import { generateAnswer, AnswerError } from './llm/answer.ts';
-import type { Hub } from './net/hub.ts';
-import type { SecretStore } from './secrets/store.ts';
-import { normalizeFrame, type CapturedFrame } from './capture/screen.ts';
-import { captureTarget } from './capture/frame.ts';
-
-/**
- * The pipeline, wired end to end.
- *
- *   PCM frames -> Segmenter (per channel) -> Chunker (billing floor)
- *              -> Groq ASR -> transcript ring -> TurnGate
- *              -> Claude (streamed) -> every connected device
- *
- * One Segmenter per channel is what gives speaker separation for free: system
- * audio is the other person, the microphone is you. That single fact removes
- * the need for diarization and stops the assistant answering your own questions.
- */
-
-export interface SessionOptions {
-  hub: Hub;
-  secrets: SecretStore;
-  log(line: string): void;
-  /** The hidden renderer that owns capture streams. Windows need a stream. */
-  captureWindow?: () => import('electron').BrowserWindow | null;
-}
-
-export interface CostLedger {
-  asrUsd: number;
-  llmUsd: number;
-  asrRequests: number;
-  llmRequests: number;
-  billedAudioSeconds: number;
-  actualAudioSeconds: number;
-}
-
-export interface SessionStatus {
-  running: boolean;
-  startedAt: number | null;
-  channels: AudioSource[];
-  tier: Tier;
-  degraded: boolean;
-  transcriptLines: number;
-  cost: CostLedger;
-  lastTtftMs: number | null;
-  noiseFloorDb: Record<string, number>;
-  captureTargetName: string;
-  lastFramePreview: string | null;
-  lastFrameInfo: string | null;
-}
-
-interface ChannelState {
-  segmenter: Segmenter;
-  chunker: Chunker;
-  /** PCM held per chunker id so the audio can be reassembled at flush time. */
-  pending: Map<string, Int16Array>;
-}
-
-export class Session {
-  private readonly hub: Hub;
-  private readonly secrets: SecretStore;
-  private readonly log: (l: string) => void;
-
-  private channels = new Map<AudioSource, ChannelState>();
-  private transcript = new TranscriptRing(120_000);
-  private gate = new TurnGate({ triggerSources: ['system_audio'] });
-  private tierPolicy = new TierPolicy();
-
-  private running = false;
-  private startedAt: number | null = null;
-  private disclosed = false;
-  private profile: string | undefined;
-  /**
-   * Normally only the far end can trigger an answer, so the app never answers
-   * a question you asked yourself. When rehearsing alone there IS no far end,
-   * and without this the app looks broken: it transcribes you perfectly and
-   * then does nothing, which is exactly how this surfaced in testing.
-   */
-  private practiceMode = false;
-  /** desktopCapturer id, or null for "whichever screen the cursor is on". */
-  private captureTargetId: string | null = null;
-  private captureTargetName = 'Active screen';
-  /**
-   * Small JPEG data URL of the last capture, shown in the desktop UI.
-   * Without it a black or empty frame is invisible: the model answers
-   * plausibly from the transcript instead and the failure never surfaces.
-   */
-  private lastFramePreview: string | null = null;
-  private lastFrameInfo: string | null = null;
-  private asrPrompt = buildAsrPrompt();
-
-  private inFlight: AbortController | null = null;
-  private lastTtftMs: number | null = null;
-
-  private ledger: CostLedger = {
-    asrUsd: 0,
-    llmUsd: 0,
-    asrRequests: 0,
-    llmRequests: 0,
-    billedAudioSeconds: 0,
-    actualAudioSeconds: 0,
-  };
-
-  private ticker: NodeJS.Timeout | null = null;
-  private readonly captureWindow: () => import('electron').BrowserWindow | null;
-
-  constructor(opts: SessionOptions) {
-    this.hub = opts.hub;
-    this.secrets = opts.secrets;
-    this.log = opts.log;
-    this.captureWindow = opts.captureWindow ?? (() => null);
-  }
-
-  // -------------------------------------------------------------------------
-  // lifecycle
-  // -------------------------------------------------------------------------
-
-  start(channels: AudioSource[], profile?: string): void {
-    if (this.running) return;
-    this.running = true;
-    this.startedAt = Date.now();
-    this.profile = profile;
-    this.transcript.clear();
-    this.gate.reset();
-    this.applyGate();
-    this.asrPrompt = buildAsrPrompt(this.profile);
-
-    this.channels.clear();
-    for (const source of channels) {
-      this.channels.set(source, {
-        segmenter: new Segmenter({ source, hangoverMs: 500, maxUtteranceMs: 15_000 }),
-        chunker: new Chunker({ asrModel: 'groq-asr', maxHoldMs: 4_000 }),
-        pending: new Map(),
-      });
-    }
-
-    // Drives the chunker hold-deadline and the turn debounce. Both are
-    // deadlines, not polls: without a tick they only fire when more audio
-    // happens to arrive, so a question followed by silence never fires.
-    this.ticker = setInterval(() => this.tick(), 250);
-
-    this.broadcastConsent();
-    this.log(`session started: ${channels.join(' + ')}`);
-  }
-
-  stop(): void {
-    if (!this.running) return;
-    this.running = false;
-    if (this.ticker) clearInterval(this.ticker);
-    this.ticker = null;
-    this.inFlight?.abort();
-    this.inFlight = null;
-
-    // Flush anything still buffered so the tail of the conversation is not lost.
-    for (const [source, ch] of this.channels) {
-      for (const u of ch.segmenter.flush()) this.onUtterance(source, u);
-      for (const c of ch.chunker.flush(Date.now())) void this.onChunk(source, ch, c);
-    }
-    this.startedAt = null;
-    this.broadcastConsent();
-    this.log('session stopped');
-  }
-
-  setDisclosed(v: boolean): void {
-    this.disclosed = v;
-    this.broadcastConsent();
-  }
-
-  setProfile(p: string | undefined): void {
-    this.profile = p;
-    // The profile is the best source of the jargon Whisper will otherwise
-    // mangle, so it feeds the ASR prompt as well as the answer prompt.
-    this.asrPrompt = buildAsrPrompt(p);
-  }
-
-  setCaptureTarget(id: string, name?: string): void {
-    this.captureTargetId = id && id !== 'screen' ? id : null;
-    this.captureTargetName = name ?? (this.captureTargetId ? id : 'Active screen');
-    this.log(`capture target: ${this.captureTargetName}`);
-  }
-
-  get captureTarget(): { id: string | null; name: string } {
-    return { id: this.captureTargetId, name: this.captureTargetName };
-  }
-
-  setPracticeMode(on: boolean): void {
-    this.practiceMode = on;
-    this.applyGate();
-    this.log(`practice mode ${on ? 'ON - your own voice will trigger answers' : 'off'}`);
-  }
-
-  private applyGate(): void {
-    this.gate = new TurnGate({
-      triggerSources: this.practiceMode ? ['system_audio', 'host_mic'] : ['system_audio'],
-    });
-  }
-
-  pinTier(tier: Tier | null): void {
-    this.tierPolicy.pin(tier);
-  }
-
-  get status(): SessionStatus {
-    const s = this.tierPolicy.state;
-    const noise: Record<string, number> = {};
-    for (const [src, ch] of this.channels) noise[src] = Math.round(ch.segmenter.noiseFloorDb);
-    return {
-      running: this.running,
-      startedAt: this.startedAt,
-      channels: [...this.channels.keys()],
-      tier: s.tier,
-      degraded: s.degraded,
-      transcriptLines: this.transcript.size,
-      cost: { ...this.ledger },
-      lastTtftMs: this.lastTtftMs,
-      noiseFloorDb: noise,
-      captureTargetName: this.captureTargetName,
-      lastFramePreview: this.lastFramePreview,
-      lastFrameInfo: this.lastFrameInfo,
-    };
-  }
-
-  // -------------------------------------------------------------------------
-  // audio in
-  // -------------------------------------------------------------------------
-
-  /** Called with 16 kHz mono Int16 frames from a capture source. */
-  pushAudio(source: AudioSource, frame: Int16Array): void {
-    if (!this.running) return;
-    const ch = this.channels.get(source);
-    if (!ch) return;
-    for (const u of ch.segmenter.push(frame)) this.onUtterance(source, u);
-  }
-
-  /**
-   * Open or close a channel while a session is already running - the phone
-   * microphone arrives late by nature, since the phone pairs after the session
-   * has started.
-   */
-  setChannel(source: AudioSource, on: boolean): void {
-    if (on) {
-      if (this.channels.has(source)) return;
-      this.channels.set(source, {
-        segmenter: new Segmenter({ source, hangoverMs: 500, maxUtteranceMs: 15_000 }),
-        chunker: new Chunker({ asrModel: 'groq-asr', maxHoldMs: 4_000 }),
-        pending: new Map(),
-      });
-      this.log(`channel opened: ${source}`);
-    } else {
-      const ch = this.channels.get(source);
-      if (!ch) return;
-      for (const u of ch.segmenter.flush()) this.onUtterance(source, u);
-      this.channels.delete(source);
-      this.log(`channel closed: ${source}`);
-    }
-    this.broadcastConsent();
-  }
-
-  private onUtterance(source: AudioSource, u: CapturedUtterance): void {
-    const ch = this.channels.get(source);
-    if (!ch) return;
-    ch.pending.set(u.id, u.pcm);
-    for (const chunk of ch.chunker.push(u, Date.now())) void this.onChunk(source, ch, chunk);
-  }
-
-  private tick(): void {
-    const now = Date.now();
-    for (const [source, ch] of this.channels) {
-      for (const chunk of ch.chunker.tick(now)) void this.onChunk(source, ch, chunk);
-    }
-    const due = this.gate.tick(now);
-    if (due) void this.answer(due.decision.question, 'turn_gate');
-  }
-
-  private async onChunk(source: AudioSource, ch: ChannelState, chunk: Chunk): Promise<void> {
-    const parts: Int16Array[] = [];
-    let total = 0;
-    for (const u of chunk.utterances) {
-      // A split utterance carries an id suffix; match the parent's audio.
-      const pcm = ch.pending.get(u.id) ?? ch.pending.get(u.id.split('#')[0]!);
-      if (!pcm) continue;
-      parts.push(pcm);
-      total += pcm.length;
-      ch.pending.delete(u.id);
-    }
-    if (total === 0) return;
-
-    const pcm = new Int16Array(total);
-    let off = 0;
-    for (const p of parts) {
-      pcm.set(p, off);
-      off += p.length;
-    }
-
-    const apiKey = this.secrets.get('groq');
-    if (!apiKey) {
-      this.log('ASR skipped: no Groq API key configured');
-      return;
-    }
-
-    try {
-      const result = await transcribe(pcm, {
-        apiKey,
-        // Without this, domain jargon comes back plausibly wrong and
-        // confidently spelled: "LangGraph" -> "Langrath".
-        prompt: this.asrPrompt,
-        language: 'en',
-      });
-      this.ledger.asrRequests++;
-      this.ledger.asrUsd += result.costUsd;
-      this.ledger.billedAudioSeconds += chunk.billedMs / 1000;
-      this.ledger.actualAudioSeconds += result.audioSeconds;
-
-      if (looksHallucinated(result.text)) {
-        // Whisper invents subtitle credits over silence. Letting that through
-        // means the turn gate scores a hallucination as a question.
-        this.log(`ASR discarded as hallucination: "${result.text}"`);
-        return;
-      }
-
-      const entry = {
-        id: chunk.id,
-        text: result.text,
-        startMs: chunk.utterances[0]?.startMs ?? 0,
-        endMs: chunk.utterances.at(-1)?.endMs ?? 0,
-        source,
-      };
-      this.transcript.add(entry);
-      this.hub.broadcast({
-        t: 'transcript.segment',
-        segmentId: entry.id,
-        text: entry.text,
-        startMs: entry.startMs,
-        endMs: entry.endMs,
-        source,
-        final: true,
-      });
-
-      this.gate.offer(entry, Date.now());
-    } catch (e) {
-      const msg = e instanceof AsrError ? `${e.status} ${e.message}` : String(e);
-      this.log(`ASR failed (${msg})`);
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // answers
-  // -------------------------------------------------------------------------
-
-  /** Manual "answer now" from a device or the desktop. */
-  answerNow(question?: string): void {
-    // Prefer the far end, but fall back to ANY channel. Looking only at
-    // system_audio meant that when rehearsing alone - where every segment
-    // arrives on the microphone - this found nothing and silently did
-    // nothing, with the failure visible only in the desktop log.
-    const q =
-      question?.trim() ||
-      this.transcript.lastFrom('system_audio')?.text ||
-      this.transcript.all.at(-1)?.text ||
-      '';
-
-    if (!q) {
-      this.log('answer requested but nothing has been transcribed yet');
-      // Tell the phone. A button that does nothing and explains nothing is
-      // indistinguishable from a broken build.
-      this.hub.broadcast({
-        t: 'answer.end',
-        answerId: 'none',
-        reason: 'error',
-        detail: 'Nothing transcribed yet - say something first.',
-      });
-      return;
-    }
-    void this.answer(q, 'manual');
-  }
-
-  /**
-   * Capture and show the result WITHOUT calling the model. The whole reason a
-   * blank capture went unnoticed is that the model answers plausibly from the
-   * transcript instead, so the failure never surfaced. This makes it visible.
-   */
-  async testCapture(): Promise<{ ok: boolean; info: string }> {
-    try {
-      const frame = await captureTarget({
-        targetId: this.captureTargetId ?? undefined,
-        captureWindow: this.captureWindow(),
-      });
-      const kb = (frame.data.length / 1024) | 0;
-      this.lastFramePreview = `data:image/jpeg;base64,${frame.data.toString('base64')}`;
-      this.lastFrameInfo = `"${this.captureTargetName}" ${frame.width}x${frame.height}, ${kb} KB`;
-      const blank = kb < 8;
-      const info = blank
-        ? `${this.lastFrameInfo} - LOOKS BLANK. The window may be minimised, on another desktop, or protected.`
-        : this.lastFrameInfo;
-      this.log(`test capture: ${info}`);
-      return { ok: !blank, info };
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      this.lastFramePreview = null;
-      this.lastFrameInfo = `failed: ${msg}`;
-      this.log(`test capture failed: ${msg}`);
-      return { ok: false, info: msg };
-    }
-  }
-
-  /** Ctrl+Shift+S: capture the screen and solve what is on it. */
-  async answerFromScreen(): Promise<void> {
-    try {
-      const frame = await captureTarget({
-        targetId: this.captureTargetId ?? undefined,
-        captureWindow: this.captureWindow(),
-      });
-      // Log WHAT was captured. A screenshot ships whatever is on screen to the
-      // model, so it must never be ambiguous which surface just left the machine.
-      const kb = (frame.data.length / 1024) | 0;
-      this.lastFramePreview = `data:image/jpeg;base64,${frame.data.toString('base64')}`;
-      this.lastFrameInfo = `"${this.captureTargetName}" ${frame.width}x${frame.height}, ${kb} KB`;
-      this.log(`captured ${this.lastFrameInfo}`);
-
-      // A uniform frame compresses to almost nothing. Under ~8KB at this size
-      // it is a black or blank screen, and sending it means the model answers
-      // from the transcript instead - a plausible answer to the wrong question,
-      // with no error anywhere. Refuse rather than mislead.
-      if (kb < 8) {
-        const msg = `capture looks blank (${kb} KB) - the target may be minimised or protected`;
-        this.log(msg);
-        this.hub.broadcast({ t: 'answer.end', answerId: 'none', reason: 'error', detail: msg });
-        return;
-      }
-
-      await this.answer('Solve the problem shown on screen.', 'frame', frame);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      this.log(`screen capture failed: ${msg}`);
-      this.hub.broadcast({
-        t: 'answer.end',
-        answerId: 'none',
-        reason: 'error',
-        detail: `Could not capture the screen: ${msg}`,
-      });
-    }
-  }
-
-  /** A frame pushed up from the phone camera. */
-  async answerFromImage(data: Buffer): Promise<void> {
-    try {
-      const frame = normalizeFrame(data);
-      await this.answer('Solve the problem shown in this photo.', 'frame', frame);
-    } catch (e) {
-      this.log(`image handling failed: ${String(e)}`);
-    }
-  }
-
-  private async answer(
-    question: string,
-    triggeredBy: 'turn_gate' | 'manual' | 'frame',
-    frame?: CapturedFrame,
-  ): Promise<void> {
-    const apiKey = this.secrets.get('anthropic');
-    if (!apiKey) {
-      this.log('answer skipped: no Anthropic API key configured');
-      return;
-    }
-
-    // A newer question replaces an older one. Nobody wants the answer to the
-    // question before last arriving over the top of the current one.
-    this.inFlight?.abort();
-    const ac = new AbortController();
-    this.inFlight = ac;
-
-    const answerId = randomUUID();
-    const now = Date.now();
-    const tier = this.tierPolicy.next(now);
-    const state = this.tierPolicy.state;
-
-    try {
-      const result = await generateAnswer(
-        {
-          apiKey,
-          tier,
-          context: this.transcript.contextFor(90_000),
-          question,
-          image: frame ? { data: frame.data, mime: frame.mime } : undefined,
-          profile: this.profile,
-          signal: ac.signal,
-        },
-        {
-          onStart: ({ model }) => {
-            this.hub.broadcast({
-              t: 'answer.start',
-              answerId,
-              question,
-              provider: 'anthropic',
-              model,
-              triggeredBy,
-              tier,
-              degraded: state.degraded,
-            });
-          },
-          onFirstToken: (ttft) => {
-            this.lastTtftMs = ttft;
-          },
-          onDelta: (d) => {
-            // Section markers are re-emitted so the phone can route text
-            // without re-parsing; the payload itself is already stripped.
-            this.hub.broadcast({
-              t: 'answer.delta',
-              answerId,
+import { randomUUID } from 'node:crypto';
+import {
+  Chunker,
+  Segmenter,
+  TierPolicy,
+  TranscriptRing,
+  TurnGate,
+  type AudioSource,
+  type CapturedUtterance,
+  type Chunk,
+  type Tier,
+} from '@ic/core';
+import { buildAsrPrompt } from '@ic/core';
+import { transcribe, looksHallucinated, AsrError } from './llm/asr.ts';
+import { generateAnswer, AnswerError } from './llm/answer.ts';
+import { correctTranscript } from '@ic/core';
+import type { Hub } from './net/hub.ts';
+import type { SecretStore } from './secrets/store.ts';
+import { normalizeFrame, type CapturedFrame } from './capture/screen.ts';
+import { captureTarget } from './capture/frame.ts';
+
+/**
+ * The pipeline, wired end to end.
+ *
+ *   PCM frames -> Segmenter (per channel) -> Chunker (billing floor)
+ *              -> Groq ASR -> transcript ring -> TurnGate
+ *              -> Claude (streamed) -> every connected device
+ *
+ * One Segmenter per channel is what gives speaker separation for free: system
+ * audio is the other person, the microphone is you. That single fact removes
+ * the need for diarization and stops the assistant answering your own questions.
+ */
+
+export interface SessionOptions {
+  hub: Hub;
+  secrets: SecretStore;
+  log(line: string): void;
+  /** The hidden renderer that owns capture streams. Windows need a stream. */
+  captureWindow?: () => import('electron').BrowserWindow | null;
+}
+
+export interface CostLedger {
+  asrUsd: number;
+  llmUsd: number;
+  asrRequests: number;
+  llmRequests: number;
+  billedAudioSeconds: number;
+  actualAudioSeconds: number;
+}
+
+export interface SessionStatus {
+  running: boolean;
+  startedAt: number | null;
+  channels: AudioSource[];
+  tier: Tier;
+  degraded: boolean;
+  transcriptLines: number;
+  cost: CostLedger;
+  lastTtftMs: number | null;
+  noiseFloorDb: Record<string, number>;
+  captureTargetName: string;
+  lastFramePreview: string | null;
+  lastFrameInfo: string | null;
+}
+
+interface ChannelState {
+  segmenter: Segmenter;
+  chunker: Chunker;
+  /** PCM held per chunker id so the audio can be reassembled at flush time. */
+  pending: Map<string, Int16Array>;
+}
+
+export class Session {
+  private readonly hub: Hub;
+  private readonly secrets: SecretStore;
+  private readonly log: (l: string) => void;
+
+  private channels = new Map<AudioSource, ChannelState>();
+  private transcript = new TranscriptRing(120_000);
+  private gate = new TurnGate({ triggerSources: ['system_audio'] });
+  private tierPolicy = new TierPolicy();
+
+  private running = false;
+  private startedAt: number | null = null;
+  private disclosed = false;
+  private profile: string | undefined;
+  /**
+   * Normally only the far end can trigger an answer, so the app never answers
+   * a question you asked yourself. When rehearsing alone there IS no far end,
+   * and without this the app looks broken: it transcribes you perfectly and
+   * then does nothing, which is exactly how this surfaced in testing.
+   */
+  private practiceMode = false;
+  /** desktopCapturer id, or null for "whichever screen the cursor is on". */
+  private captureTargetId: string | null = null;
+  private captureTargetName = 'Active screen';
+  /**
+   * Small JPEG data URL of the last capture, shown in the desktop UI.
+   * Without it a black or empty frame is invisible: the model answers
+   * plausibly from the transcript instead and the failure never surfaces.
+   */
+  private lastFramePreview: string | null = null;
+  private lastFrameInfo: string | null = null;
+  private asrPrompt = buildAsrPrompt();
+
+  private inFlight: AbortController | null = null;
+  /** True while a screenshot or manual answer is running - protects it from
+   *  being aborted by an automatic turn-gate answer. */
+  private inFlightProtected = false;
+  private inFlightKind: 'turn_gate' | 'manual' | 'frame' | null = null;
+  private inFlightStartedAt = 0;
+  private lastTtftMs: number | null = null;
+
+  private ledger: CostLedger = {
+    asrUsd: 0,
+    llmUsd: 0,
+    asrRequests: 0,
+    llmRequests: 0,
+    billedAudioSeconds: 0,
+    actualAudioSeconds: 0,
+  };
+
+  private ticker: NodeJS.Timeout | null = null;
+  private readonly captureWindow: () => import('electron').BrowserWindow | null;
+
+  constructor(opts: SessionOptions) {
+    this.hub = opts.hub;
+    this.secrets = opts.secrets;
+    this.log = opts.log;
+    this.captureWindow = opts.captureWindow ?? (() => null);
+  }
+
+  // -------------------------------------------------------------------------
+  // lifecycle
+  // -------------------------------------------------------------------------
+
+  start(channels: AudioSource[], profile?: string): void {
+    if (this.running) return;
+    this.running = true;
+    this.startedAt = Date.now();
+    this.profile = profile;
+    this.transcript.clear();
+    this.gate.reset();
+    this.applyGate();
+    this.asrPrompt = buildAsrPrompt(this.profile);
+
+    this.channels.clear();
+    for (const source of channels) {
+      this.channels.set(source, {
+        segmenter: new Segmenter({ source, hangoverMs: 500, maxUtteranceMs: 15_000 }),
+        chunker: new Chunker({ asrModel: 'groq-asr', maxHoldMs: 4_000 }),
+        pending: new Map(),
+      });
+    }
+
+    // Drives the chunker hold-deadline and the turn debounce. Both are
+    // deadlines, not polls: without a tick they only fire when more audio
+    // happens to arrive, so a question followed by silence never fires.
+    this.ticker = setInterval(() => this.tick(), 250);
+
+    this.broadcastConsent();
+    this.log(`session started: ${channels.join(' + ')}`);
+  }
+
+  stop(): void {
+    if (!this.running) return;
+    this.running = false;
+    if (this.ticker) clearInterval(this.ticker);
+    this.ticker = null;
+    this.inFlight?.abort();
+    this.inFlight = null;
+
+    // Flush anything still buffered so the tail of the conversation is not lost.
+    for (const [source, ch] of this.channels) {
+      for (const u of ch.segmenter.flush()) this.onUtterance(source, u);
+      for (const c of ch.chunker.flush(Date.now())) void this.onChunk(source, ch, c);
+    }
+    this.startedAt = null;
+    this.broadcastConsent();
+    this.log('session stopped');
+  }
+
+  setDisclosed(v: boolean): void {
+    this.disclosed = v;
+    this.broadcastConsent();
+  }
+
+  setProfile(p: string | undefined): void {
+    this.profile = p;
+    // The profile is the best source of the jargon Whisper will otherwise
+    // mangle, so it feeds the ASR prompt as well as the answer prompt.
+    this.asrPrompt = buildAsrPrompt(p);
+  }
+
+  setCaptureTarget(id: string, name?: string): void {
+    this.captureTargetId = id && id !== 'screen' ? id : null;
+    this.captureTargetName = name ?? (this.captureTargetId ? id : 'Active screen');
+    this.log(`capture target: ${this.captureTargetName}`);
+  }
+
+  get captureTarget(): { id: string | null; name: string } {
+    return { id: this.captureTargetId, name: this.captureTargetName };
+  }
+
+  setPracticeMode(on: boolean): void {
+    this.practiceMode = on;
+    this.applyGate();
+    this.log(`practice mode ${on ? 'ON - your own voice will trigger answers' : 'off'}`);
+  }
+
+  private applyGate(): void {
+    this.gate = new TurnGate({
+      triggerSources: this.practiceMode ? ['system_audio', 'host_mic'] : ['system_audio'],
+    });
+  }
+
+  pinTier(tier: Tier | null): void {
+    this.tierPolicy.pin(tier);
+  }
+
+  get status(): SessionStatus {
+    const s = this.tierPolicy.state;
+    const noise: Record<string, number> = {};
+    for (const [src, ch] of this.channels) noise[src] = Math.round(ch.segmenter.noiseFloorDb);
+    return {
+      running: this.running,
+      startedAt: this.startedAt,
+      channels: [...this.channels.keys()],
+      tier: s.tier,
+      degraded: s.degraded,
+      transcriptLines: this.transcript.size,
+      cost: { ...this.ledger },
+      lastTtftMs: this.lastTtftMs,
+      noiseFloorDb: noise,
+      captureTargetName: this.captureTargetName,
+      lastFramePreview: this.lastFramePreview,
+      lastFrameInfo: this.lastFrameInfo,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // audio in
+  // -------------------------------------------------------------------------
+
+  /** Called with 16 kHz mono Int16 frames from a capture source. */
+  pushAudio(source: AudioSource, frame: Int16Array): void {
+    if (!this.running) return;
+    const ch = this.channels.get(source);
+    if (!ch) return;
+    for (const u of ch.segmenter.push(frame)) this.onUtterance(source, u);
+  }
+
+  /**
+   * Open or close a channel while a session is already running - the phone
+   * microphone arrives late by nature, since the phone pairs after the session
+   * has started.
+   */
+  setChannel(source: AudioSource, on: boolean): void {
+    if (on) {
+      if (this.channels.has(source)) return;
+      this.channels.set(source, {
+        segmenter: new Segmenter({ source, hangoverMs: 500, maxUtteranceMs: 15_000 }),
+        chunker: new Chunker({ asrModel: 'groq-asr', maxHoldMs: 4_000 }),
+        pending: new Map(),
+      });
+      this.log(`channel opened: ${source}`);
+    } else {
+      const ch = this.channels.get(source);
+      if (!ch) return;
+      for (const u of ch.segmenter.flush()) this.onUtterance(source, u);
+      this.channels.delete(source);
+      this.log(`channel closed: ${source}`);
+    }
+    this.broadcastConsent();
+  }
+
+  private onUtterance(source: AudioSource, u: CapturedUtterance): void {
+    const ch = this.channels.get(source);
+    if (!ch) return;
+    ch.pending.set(u.id, u.pcm);
+    for (const chunk of ch.chunker.push(u, Date.now())) void this.onChunk(source, ch, chunk);
+  }
+
+  private tick(): void {
+    const now = Date.now();
+    for (const [source, ch] of this.channels) {
+      for (const chunk of ch.chunker.tick(now)) void this.onChunk(source, ch, chunk);
+    }
+    const due = this.gate.tick(now);
+    if (due) void this.answer(due.decision.question, 'turn_gate');
+  }
+
+  private async onChunk(source: AudioSource, ch: ChannelState, chunk: Chunk): Promise<void> {
+    const parts: Int16Array[] = [];
+    let total = 0;
+    for (const u of chunk.utterances) {
+      // A split utterance carries an id suffix; match the parent's audio.
+      const pcm = ch.pending.get(u.id) ?? ch.pending.get(u.id.split('#')[0]!);
+      if (!pcm) continue;
+      parts.push(pcm);
+      total += pcm.length;
+      ch.pending.delete(u.id);
+    }
+    if (total === 0) return;
+
+    const pcm = new Int16Array(total);
+    let off = 0;
+    for (const p of parts) {
+      pcm.set(p, off);
+      off += p.length;
+    }
+
+    const apiKey = this.secrets.get('groq');
+    if (!apiKey) {
+      this.log('ASR skipped: no Groq API key configured');
+      return;
+    }
+
+    try {
+      const result = await transcribe(pcm, {
+        apiKey,
+        // Without this, domain jargon comes back plausibly wrong and
+        // confidently spelled: "LangGraph" -> "Langrath".
+        prompt: this.asrPrompt,
+        language: 'en',
+      });
+      this.ledger.asrRequests++;
+      this.ledger.asrUsd += result.costUsd;
+      this.ledger.billedAudioSeconds += chunk.billedMs / 1000;
+      this.ledger.actualAudioSeconds += result.audioSeconds;
+
+      // Fix known-mangled jargon deterministically. The prompt only biases
+
+      // Whisper's decoding; this corrects what it biases past, so "Langrath"
+
+      // becomes "LangGraph" every time rather than most of the time.
+
+      result.text = correctTranscript(result.text);
+
+
+      if (looksHallucinated(result.text)) {
+        // Whisper invents subtitle credits over silence. Letting that through
+        // means the turn gate scores a hallucination as a question.
+        this.log(`ASR discarded as hallucination: "${result.text}"`);
+        return;
+      }
+
+      const entry = {
+        id: chunk.id,
+        text: result.text,
+        startMs: chunk.utterances[0]?.startMs ?? 0,
+        endMs: chunk.utterances.at(-1)?.endMs ?? 0,
+        source,
+      };
+      this.transcript.add(entry);
+      this.hub.broadcast({
+        t: 'transcript.segment',
+        segmentId: entry.id,
+        text: entry.text,
+        startMs: entry.startMs,
+        endMs: entry.endMs,
+        source,
+        final: true,
+      });
+
+      this.gate.offer(entry, Date.now());
+    } catch (e) {
+      const msg = e instanceof AsrError ? `${e.status} ${e.message}` : String(e);
+      this.log(`ASR failed (${msg})`);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // answers
+  // -------------------------------------------------------------------------
+
+  /** Manual "answer now" from a device or the desktop. */
+  answerNow(question?: string): void {
+    // Prefer the far end, but fall back to ANY channel. Looking only at
+    // system_audio meant that when rehearsing alone - where every segment
+    // arrives on the microphone - this found nothing and silently did
+    // nothing, with the failure visible only in the desktop log.
+    const q =
+      question?.trim() ||
+      this.transcript.lastFrom('system_audio')?.text ||
+      this.transcript.all.at(-1)?.text ||
+      '';
+
+    if (!q) {
+      this.log('answer requested but nothing has been transcribed yet');
+      // Tell the phone. A button that does nothing and explains nothing is
+      // indistinguishable from a broken build.
+      this.hub.broadcast({
+        t: 'answer.end',
+        answerId: 'none',
+        reason: 'error',
+        detail: 'Nothing transcribed yet - say something first.',
+      });
+      return;
+    }
+    void this.answer(q, 'manual');
+  }
+
+  /**
+   * Capture and show the result WITHOUT calling the model. The whole reason a
+   * blank capture went unnoticed is that the model answers plausibly from the
+   * transcript instead, so the failure never surfaced. This makes it visible.
+   */
+  async testCapture(): Promise<{ ok: boolean; info: string }> {
+    try {
+      const frame = await captureTarget({
+        targetId: this.captureTargetId ?? undefined,
+        captureWindow: this.captureWindow(),
+      });
+      const kb = (frame.data.length / 1024) | 0;
+      this.lastFramePreview = `data:image/jpeg;base64,${frame.data.toString('base64')}`;
+      this.lastFrameInfo = `"${this.captureTargetName}" ${frame.width}x${frame.height}, ${kb} KB`;
+      const blank = kb < 8;
+      const info = blank
+        ? `${this.lastFrameInfo} - LOOKS BLANK. The window may be minimised, on another desktop, or protected.`
+        : this.lastFrameInfo;
+      this.log(`test capture: ${info}`);
+      return { ok: !blank, info };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.lastFramePreview = null;
+      this.lastFrameInfo = `failed: ${msg}`;
+      this.log(`test capture failed: ${msg}`);
+      return { ok: false, info: msg };
+    }
+  }
+
+  /** Ctrl+Shift+S: capture the screen and solve what is on it. */
+  async answerFromScreen(): Promise<void> {
+    try {
+      const frame = await captureTarget({
+        targetId: this.captureTargetId ?? undefined,
+        captureWindow: this.captureWindow(),
+      });
+      // Log WHAT was captured. A screenshot ships whatever is on screen to the
+      // model, so it must never be ambiguous which surface just left the machine.
+      const kb = (frame.data.length / 1024) | 0;
+      this.lastFramePreview = `data:image/jpeg;base64,${frame.data.toString('base64')}`;
+      this.lastFrameInfo = `"${this.captureTargetName}" ${frame.width}x${frame.height}, ${kb} KB`;
+      this.log(`captured ${this.lastFrameInfo}`);
+
+      // A uniform frame compresses to almost nothing. Under ~8KB at this size
+      // it is a black or blank screen, and sending it means the model answers
+      // from the transcript instead - a plausible answer to the wrong question,
+      // with no error anywhere. Refuse rather than mislead.
+      if (kb < 8) {
+        const msg = `capture looks blank (${kb} KB) - the target may be minimised or protected`;
+        this.log(msg);
+        this.hub.broadcast({ t: 'answer.end', answerId: 'none', reason: 'error', detail: msg });
+        return;
+      }
+
+      await this.answer('Solve the problem shown on screen.', 'frame', frame);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.log(`screen capture failed: ${msg}`);
+      this.hub.broadcast({
+        t: 'answer.end',
+        answerId: 'none',
+        reason: 'error',
+        detail: `Could not capture the screen: ${msg}`,
+      });
+    }
+  }
+
+  /** A frame pushed up from the phone camera. */
+  async answerFromImage(data: Buffer): Promise<void> {
+    try {
+      const frame = normalizeFrame(data);
+      await this.answer('Solve the problem shown in this photo.', 'frame', frame);
+    } catch (e) {
+      this.log(`image handling failed: ${String(e)}`);
+    }
+  }
+
+  private async answer(
+    question: string,
+    triggeredBy: 'turn_gate' | 'manual' | 'frame',
+    frame?: CapturedFrame,
+  ): Promise<void> {
+    const apiKey = this.secrets.get('anthropic');
+    if (!apiKey) {
+      this.log('answer skipped: no Anthropic API key configured');
+      return;
+    }
+
+    const now = Date.now();
+    // Screenshot and manual answers are EXPLICIT user actions and take longer
+    // (a vision turn is ~4s to first token). Two failure modes were killing them:
+    //   1. An automatic turn-gate answer fired mid-flight and aborted the
+    //      screenshot - so a protected answer in flight now blocks a turn-gate.
+    //   2. A second impatient press aborted the first - so a duplicate protected
+    //      request inside a short window is ignored rather than restarting.
+    const protectedTurn = triggeredBy === 'frame' || triggeredBy === 'manual';
+    if (this.inFlightProtected && !protectedTurn) {
+      this.log(`turn-gate answer skipped: a ${this.inFlightKind} answer is still in flight`);
+      return;
+    }
+    if (protectedTurn && this.inFlightProtected && now - this.inFlightStartedAt < 2_000) {
+      this.log('duplicate screenshot ignored - the previous one is still being answered');
+      return;
+    }
+
+    // A newer question replaces an older one. Nobody wants the answer to the
+    // question before last arriving over the top of the current one.
+    this.inFlight?.abort();
+    const ac = new AbortController();
+    this.inFlight = ac;
+    this.inFlightProtected = protectedTurn;
+    this.inFlightKind = triggeredBy;
+    this.inFlightStartedAt = now;
+
+    const answerId = randomUUID();
+    if (frame) {
+      // Tell the phone the model is reading the screenshot, so the ~4s vision
+      // latency reads as progress rather than a dead button.
+      this.hub.broadcast({
+        t: 'answer.start',
+        answerId,
+        question,
+        provider: 'anthropic',
+        model: 'reading screenshot',
+        triggeredBy,
+        tier: this.tierPolicy.state.tier,
+        degraded: this.tierPolicy.state.degraded,
+      });
+    }
+    const tier = this.tierPolicy.next(now);
+    const state = this.tierPolicy.state;
+
+    try {
+      const result = await generateAnswer(
+        {
+          apiKey,
+          tier,
+          context: this.transcript.contextFor(90_000),
+          question,
+          image: frame ? { data: frame.data, mime: frame.mime } : undefined,
+          profile: this.profile,
+          signal: ac.signal,
+        },
+        {
+          onStart: ({ model }) => {
+            this.hub.broadcast({
+              t: 'answer.start',
+              answerId,
+              question,
+              provider: 'anthropic',
+              model,
+              triggeredBy,
+              tier,
+              degraded: state.degraded,
+            });
+          },
+          onFirstToken: (ttft) => {
+            this.lastTtftMs = ttft;
+          },
+          onDelta: (d) => {
+            // Section markers are re-emitted so the phone can route text
+            // without re-parsing; the payload itself is already stripped.
+            this.hub.broadcast({
+              t: 'answer.delta',
+              answerId,
               section: d.section,
-              text: d.text,
-            });
-          },
-        },
-      );
-
-      this.tierPolicy.record(result.ttftMs, tier, Date.now());
-      this.ledger.llmRequests++;
-      this.ledger.llmUsd += result.costUsd;
-
-      this.hub.broadcast({
-        t: 'answer.end',
-        answerId,
-        reason: result.refused ? 'error' : 'complete',
-        ...(result.refused ? { detail: 'The model declined to answer this one.' } : {}),
-        usage: {
-          promptTokens: result.promptTokens,
-          completionTokens: result.completionTokens,
-          costUsd: result.costUsd,
-          ttftMs: result.ttftMs,
-        },
-      });
-      this.log(
-        `answered via ${result.model} (${tier}) ttft=${result.ttftMs}ms cost=$${result.costUsd.toFixed(4)}`,
-      );
-    } catch (e) {
-      if (ac.signal.aborted) {
-        this.hub.broadcast({ t: 'answer.end', answerId, reason: 'superseded' });
-        return;
-      }
-      const err = e instanceof AnswerError ? e : new AnswerError(String(e), 0, false);
-      this.hub.broadcast({
-        t: 'answer.end',
-        answerId,
-        reason: err.status === 429 ? 'rate_limited' : 'error',
-        detail: err.message.slice(0, 200),
-      });
-      this.log(`answer failed: ${err.status} ${err.message}`);
-    } finally {
-      if (this.inFlight === ac) this.inFlight = null;
-    }
-  }
-
-  // -------------------------------------------------------------------------
-
-  broadcastConsent(): void {
-    this.hub.broadcast({
-      t: 'consent.state',
-      recording: this.running,
-      channels: [...this.channels.keys()],
-      startedAt: this.startedAt,
-      disclosed: this.disclosed,
-    });
-  }
-}
+              text: d.text,
+            });
+          },
+        },
+      );
+
+      this.tierPolicy.record(result.ttftMs, tier, Date.now());
+      this.ledger.llmRequests++;
+      this.ledger.llmUsd += result.costUsd;
+
+      this.hub.broadcast({
+        t: 'answer.end',
+        answerId,
+        reason: result.refused ? 'error' : 'complete',
+        ...(result.refused ? { detail: 'The model declined to answer this one.' } : {}),
+        usage: {
+          promptTokens: result.promptTokens,
+          completionTokens: result.completionTokens,
+          costUsd: result.costUsd,
+          ttftMs: result.ttftMs,
+        },
+      });
+      this.log(
+        `answered via ${result.model} (${tier}) ttft=${result.ttftMs}ms cost=$${result.costUsd.toFixed(4)}`,
+      );
+    } catch (e) {
+      if (ac.signal.aborted) {
+        this.hub.broadcast({ t: 'answer.end', answerId, reason: 'superseded' });
+        return;
+      }
+      const err = e instanceof AnswerError ? e : new AnswerError(String(e), 0, false);
+      this.hub.broadcast({
+        t: 'answer.end',
+        answerId,
+        reason: err.status === 429 ? 'rate_limited' : 'error',
+        detail: err.message.slice(0, 200),
+      });
+      this.log(`answer failed: ${err.status} ${err.message}`);
+    } finally {
+      if (this.inFlight === ac) {
+        this.inFlight = null;
+        this.inFlightProtected = false;
+        this.inFlightKind = null;
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+
+  broadcastConsent(): void {
+    this.hub.broadcast({
+      t: 'consent.state',
+      recording: this.running,
+      channels: [...this.channels.keys()],
+      startedAt: this.startedAt,
+      disclosed: this.disclosed,
+    });
+  }
+}

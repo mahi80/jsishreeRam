@@ -39,7 +39,7 @@ interface Status {
     };
   } | null;
   keys: { provider: string; present: boolean; last4: string | null }[];
-  hotkey: { accelerator: string; registered: boolean };
+  hotkey: { accelerator: string; registered: boolean; choices: string[] };
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -103,6 +103,7 @@ $('testShot').addEventListener('click', async () => {
   info.className = `badge ${r.ok ? 'ok' : 'bad'}`;
 });
 $('forget').addEventListener('click', () => window.ic.forgetDevices());
+$('hotkey').addEventListener('change', (e) => window.ic.setHotkey((e.target as HTMLSelectElement).value));
 void refreshTargets();
 
 // pairing
@@ -155,6 +156,15 @@ window.ic.onStatus((raw) => {
   $('hotkeyHint').textContent = s.hotkey.registered
     ? `Press ${s.hotkey.accelerator} anywhere to capture the screen and send a solution to your phone.`
     : `${s.hotkey.accelerator} is held by another application, so use the Screenshot button instead.`;
+
+  // Populate the hotkey picker once, then keep it reflecting the active choice.
+  const hkSel = $('hotkey') as HTMLSelectElement;
+  if (hkSel.options.length === 0 && s.hotkey.choices.length) {
+    hkSel.innerHTML = s.hotkey.choices
+      .map((c) => `<option value="${c}">${c.replace('CommandOrControl', 'Ctrl')}</option>`)
+      .join('');
+  }
+  if (document.activeElement !== hkSel) hkSel.value = s.hotkey.accelerator;
 
   const running = !!s.session?.running;
   ($('startBtn') as HTMLButtonElement).disabled = running;

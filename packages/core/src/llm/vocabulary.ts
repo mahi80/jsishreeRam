@@ -83,3 +83,44 @@ export function buildAsrPrompt(profile?: string, recentTranscript?: string): str
   }
   return out;
 }
+
+/**
+ * Deterministic post-transcription correction.
+ *
+ * Whisper's prompt parameter only BIASES decoding - it does not guarantee the
+ * spelling, and some terms are mangled the same way every time regardless.
+ * "LangGraph" reliably comes back as "Langrath" or "Lang Graph", "FAISS" as
+ * "face", "Qdrant" as "Quadrant". Those are not ambiguous - they are known
+ * misfires with one correct target, so a fixed replacement table fixes them
+ * completely where a prompt only nudges.
+ *
+ * Kept deliberately small and high-confidence. A wrong correction is worse
+ * than a mangled word, so only near-certain misfires belong here.
+ */
+const CORRECTIONS: [RegExp, string][] = [
+  [/\blang\s?rath\b/gi, 'LangGraph'],
+  [/\blang\s?graph\b/gi, 'LangGraph'],
+  [/\blang\s?chain\b/gi, 'LangChain'],
+  [/\blang\s?smith\b/gi, 'LangSmith'],
+  [/\bquadrant\b/gi, 'Qdrant'],
+  [/\bq\s?drant\b/gi, 'Qdrant'],
+  [/\bpine\s?cone\b/gi, 'Pinecone'],
+  [/\bpg\s?vector\b/gi, 'pgvector'],
+  [/\bhugging\s?face\b/gi, 'Hugging Face'],
+  [/\bkubernetes\b/gi, 'Kubernetes'],
+  [/\bfast\s?api\b/gi, 'FastAPI'],
+  [/\bpostgres(ql)?\b/gi, 'PostgreSQL'],
+  [/\bgraph\s?ql\b/gi, 'GraphQL'],
+  [/\bpy(?:\s|-)?dantic\b/gi, 'Pydantic'],
+  [/\bnum\s?py\b/gi, 'NumPy'],
+  [/\bopen\s?ai\b/gi, 'OpenAI'],
+];
+
+/** Apply the correction table to a transcript segment. */
+export function correctTranscript(text: string): string {
+  let out = text;
+  for (const [re, to] of CORRECTIONS) {
+    out = out.replace(re, to as string);
+  }
+  return out;
+}

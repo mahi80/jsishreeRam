@@ -33,6 +33,8 @@ export interface KeySummary {
 interface Stored {
   keys: KeyMap;
   validatedAt: Partial<Record<ProviderId, string>>;
+  /** Non-secret, but stored here so all persisted config lives in one place. */
+  preferredHotkey?: string;
 }
 
 export class SecretStore {
@@ -92,6 +94,17 @@ export class SecretStore {
       this.cache.keys[provider] = trimmed;
       this.cache.validatedAt[provider] = validatedAt;
     }
+    this.persist();
+  }
+
+  preferredHotkey(): string | undefined {
+    this.load();
+    return this.cache.preferredHotkey;
+  }
+
+  setPreferredHotkey(accel: string): void {
+    this.load();
+    this.cache.preferredHotkey = accel;
     this.persist();
   }
 

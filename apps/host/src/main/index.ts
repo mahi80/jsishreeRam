@@ -25,7 +25,24 @@ delete process.env['GOOGLE_API_KEY'];
 delete process.env['GEMINI_API_KEY'];
 delete process.env['GROQ_API_KEY'];
 
-const HOTKEY = 'CommandOrControl+Shift+S';
+/**
+ * Screenshot hotkey candidates, tried in order.
+ *
+ * Ctrl+Shift+S is one of the most contested combos on Windows - the Snipping
+ * Tool, ShareX, dictation tools like Wispr Flow, and many editors all grab it.
+ * globalShortcut.register can return true while another app's low-level
+ * keyboard hook still swallows the keystroke first, so "it registered" does not
+ * mean "it fires". We register the FIRST candidate that is not already claimed,
+ * report which one won, and let the user override it.
+ */
+const HOTKEY_CANDIDATES = [
+  'CommandOrControl+Shift+S',
+  'CommandOrControl+Alt+S',
+  'CommandOrControl+Shift+Space',
+  'Alt+Shift+C',
+  'CommandOrControl+Alt+C',
+];
+let activeHotkey = HOTKEY_CANDIDATES[0]!;
 
 /**
  * Set BEFORE app.whenReady(): app.getPath('userData') is derived from the app
@@ -53,6 +70,37 @@ function log(line: string): void {
   mainWindow?.webContents.send('log', stamped);
 }
 
+/**
+ * Register a screenshot hotkey. Tries the preferred accelerator, then falls
+ * through the candidate list until one is not already claimed by the OS.
+ * Reports which one won so the UI can show it - a hotkey the user cannot see
+ * is a hotkey they will assume is broken.
+ */
+function registerHotkey(preferred?: string): void {
+  globalShortcut.unregisterAll();
+  const order = preferred
+    ? [preferred, ...HOTKEY_CANDIDATES.filter((c) => c !== preferred)]
+    : HOTKEY_CANDIDATES;
+
+  for (const candidate of order) {
+    // isRegistered is true only if WE hold it; a rival app's hook does not show
+    // here, so a successful register can still be shadowed - but this at least
+    // skips the ones the OS refuses outright.
+    if (globalShortcut.isRegistered(candidate)) continue;
+    const ok = globalShortcut.register(candidate, () => {
+      log(`hotkey ${candidate}: capturing screen`);
+      void sessionObj?.answerFromScreen();
+    });
+    if (ok) {
+      activeHotkey = candidate;
+      log(`screenshot hotkey: ${candidate}`);
+      pushStatus();
+      return;
+    }
+  }
+  log('no screenshot hotkey could be registered - use the Screenshot button, or the phone');
+}
+
 function pushStatus(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.webContents.send('status', {
@@ -60,7 +108,11 @@ function pushStatus(): void {
     devices: hub?.roster ?? [],
     session: sessionObj?.status ?? null,
     keys: secrets?.summary(['anthropic', 'groq']) ?? [],
-    hotkey: { accelerator: HOTKEY, registered: globalShortcut.isRegistered(HOTKEY) },
+    hotkey: {
+      accelerator: activeHotkey,
+      registered: globalShortcut.isRegistered(activeHotkey),
+      choices: HOTKEY_CANDIDATES,
+    },
   });
 }
 
@@ -235,13 +287,7 @@ app.whenReady().then(async () => {
     log(`server failed to start: ${String(e)}`);
   }
 
-  // Ctrl+Shift+S. Registration fails silently if another app owns it, which is
-  // why the result is surfaced in the UI rather than assumed.
-  const ok = globalShortcut.register(HOTKEY, () => {
-    log('hotkey: capturing screen');
-    void sessionObj?.answerFromScreen();
-  });
-  log(ok ? `hotkey ${HOTKEY} registered` : `hotkey ${HOTKEY} REJECTED - another app owns it`);
+  registerHotkey(secrets.preferredHotkey());
 
   // The QR encodes addresses, so it has to be reissued when they change.
   setInterval(() => {
@@ -305,6 +351,10 @@ ipcMain.handle('session:screenshot', () => sessionObj?.answerFromScreen());
 ipcMain.handle('device:kick', (_e, id: string) => hub?.kick(id));
 ipcMain.handle('capture:targets', () => listTargets());
 ipcMain.handle('capture:test', () => sessionObj?.testCapture());
+ipcMain.handle('hotkey:set', (_e, accel: string) => {
+  secrets?.setPreferredHotkey(accel);
+  registerHotkey(accel);
+});
 ipcMain.handle('pair:forget', () => {
   pairing?.revokeAll();
   for (const d of hub?.deviceList ?? []) hub?.kick(d.id);
