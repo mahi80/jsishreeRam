@@ -26,6 +26,9 @@ interface Status {
     transcriptLines: number;
     lastTtftMs: number | null;
     noiseFloorDb: Record<string, number>;
+    captureTargetName: string;
+    lastFramePreview: string | null;
+    lastFrameInfo: string | null;
     cost: {
       asrUsd: number;
       llmUsd: number;
@@ -91,6 +94,15 @@ $('refreshTargets').addEventListener('click', () => void refreshTargets());
 $('target').addEventListener('change', (e) =>
   window.ic.setTarget((e.target as HTMLSelectElement).value),
 );
+$('testShot').addEventListener('click', async () => {
+  const info = $('shotInfo');
+  info.textContent = 'capturing…';
+  info.className = 'badge';
+  const r = await window.ic.testCapture();
+  info.textContent = r.info;
+  info.className = `badge ${r.ok ? 'ok' : 'bad'}`;
+});
+$('forget').addEventListener('click', () => window.ic.forgetDevices());
 void refreshTargets();
 
 // pairing
@@ -170,6 +182,17 @@ window.ic.onStatus((raw) => {
     s.keys.map((k) => `${k.provider}: ${k.present ? `••••${k.last4}` : 'not set'}`).join('  ·  ') || '—',
   ]);
   $('statusList').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+
+  // Show the actual last capture. A black or blank frame is otherwise
+  // invisible - the model answers plausibly from the transcript instead, and
+  // the failure never surfaces.
+  const preview = $('shotPreview') as HTMLImageElement;
+  if (s.session?.lastFramePreview) {
+    preview.src = s.session.lastFramePreview;
+    preview.classList.remove('hidden');
+  } else {
+    preview.classList.add('hidden');
+  }
 
   $('devices').innerHTML = s.devices.length
     ? s.devices

@@ -1,5 +1,6 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, session as electronSession, desktopCapturer, shell } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, safeStorage, session as electronSession, desktopCapturer, shell } from 'electron';
 import { join } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 import QRCode from 'qrcode';
 import { preflight, type AudioSource, type ProviderId, type Tier } from '@ic/core';
@@ -124,6 +125,37 @@ app.whenReady().then(async () => {
   secrets = new SecretStore();
   pairing = new PairingStore();
 
+  // Remember paired devices across restarts. Holding sessions only in memory
+  // meant every restart silently invalidated every phone and forced a fresh QR
+  // scan, which is not what "paired" should mean. Encrypted with DPAPI because
+  // a session id is a bearer credential for this machine.
+  //
+  // What this CANNOT survive is the laptop's IP changing: the credential is a
+  // cookie, cookies are per-origin, and a new IP is a new origin to every
+  // browser. A static DHCP reservation is the fix for that, not storage.
+  const deviceFile = join(app.getPath('userData'), 'devices.enc');
+  const remembered = pairing.usePersistence({
+    load: () => {
+      try {
+        if (!existsSync(deviceFile) || !safeStorage.isEncryptionAvailable()) return null;
+        return JSON.parse(safeStorage.decryptString(readFileSync(deviceFile)));
+      } catch {
+        // A blob from another user or machine will not decrypt. Expected, not
+        // corruption - start fresh rather than crash.
+        return null;
+      }
+    },
+    save: (sessions) => {
+      try {
+        if (!safeStorage.isEncryptionAvailable()) return;
+        writeFileSync(deviceFile, safeStorage.encryptString(JSON.stringify(sessions)));
+      } catch (e) {
+        log(`could not persist paired devices: ${String(e)}`);
+      }
+    },
+  });
+  if (remembered > 0) log(`${remembered} paired device(s) remembered - no re-scan needed`);
+
   /**
    * Windows system-audio loopback. `audio: 'loopback'` is Windows-only and is
    * the entire reason no virtual audio cable is needed.
@@ -171,6 +203,14 @@ app.whenReady().then(async () => {
       } else if (msg.t === 'capture.declined') {
         log(`capture declined by ${d.name}: ${msg.reason}`);
       }
+    },
+    onAudio: (_d, pcm) => sessionObj?.pushAudio('device_mic', pcm),
+    onAudioState: (d, streaming) => {
+      // The phone pairs AFTER the session starts, so its channel has to be
+      // able to open mid-session rather than only at start().
+      sessionObj?.setChannel('device_mic', streaming);
+      log(`${d.name} microphone ${streaming ? 'streaming' : 'stopped'}`);
+      pushStatus();
     },
     onBinary: (d, meta, data) => {
       log(`received ${meta.kind} from ${d.name} (${(data.length / 1024) | 0} KB)`);
@@ -264,6 +304,13 @@ ipcMain.handle('session:answerNow', () => sessionObj?.answerNow());
 ipcMain.handle('session:screenshot', () => sessionObj?.answerFromScreen());
 ipcMain.handle('device:kick', (_e, id: string) => hub?.kick(id));
 ipcMain.handle('capture:targets', () => listTargets());
+ipcMain.handle('capture:test', () => sessionObj?.testCapture());
+ipcMain.handle('pair:forget', () => {
+  pairing?.revokeAll();
+  for (const d of hub?.deviceList ?? []) hub?.kick(d.id);
+  log('all paired devices forgotten');
+  pushStatus();
+});
 ipcMain.handle('capture:setTarget', (_e, id: string) => {
   sessionObj?.setCaptureTarget(id);
   pushStatus();

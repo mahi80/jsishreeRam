@@ -15,6 +15,18 @@ import { PAIR_ATTEMPT_LIMIT, PAIR_ATTEMPT_WINDOW_MS, PAIR_TOKEN_TTL_MS } from '@
  *
  * Sessions are server-side rows, not JWTs. A JWT cannot be revoked before it
  * expires, and instant revocation is the entire point of the Kick button.
+ *
+ * Sessions PERSIST across restarts. Holding them only in memory meant every
+ * app restart silently invalidated every phone and forced a fresh QR scan,
+ * which is the opposite of what a paired device should mean. They are written
+ * through an injected encryptor (DPAPI in the app) because a session id is a
+ * bearer credential for this machine.
+ *
+ * What persistence cannot survive is the laptop's IP CHANGING. The credential
+ * is a cookie, cookies are scoped per origin, and https://192.168.1.36:18443
+ * and https://192.168.1.42:18443 are different origins to every browser ever
+ * written. No storage trick avoids that - the fix is a static DHCP reservation
+ * so the address never moves.
  */
 
 export interface DeviceSession {
@@ -46,10 +58,33 @@ function constantTimeEquals(a: string, b: string): boolean {
   return timingSafeEqual(ab, bb);
 }
 
+export interface PairingPersistence {
+  load(): DeviceSession[] | null;
+  save(sessions: DeviceSession[]): void;
+}
+
+/** Remembered devices expire eventually; 30 days is a sane outer bound. */
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
 export class PairingStore {
   private tokens = new Map<string, PairToken>();
   private sessions = new Map<string, DeviceSession>();
   private attempts: number[] = [];
+  private persistence: PairingPersistence | null = null;
+
+  /** Attach storage and restore any remembered devices. */
+  usePersistence(p: PairingPersistence, now = Date.now()): number {
+    this.persistence = p;
+    for (const s of p.load() ?? []) {
+      if (now - s.createdAt > SESSION_TTL_MS) continue;
+      this.sessions.set(s.sid, s);
+    }
+    return this.sessions.size;
+  }
+
+  private flush(): void {
+    this.persistence?.save([...this.sessions.values()]);
+  }
 
   /** Mint a token for the QR code. Any previous token is invalidated. */
   issue(now = Date.now()): string {
@@ -95,6 +130,7 @@ export class PairingStore {
     found.used = true;
     const sid = randomBytes(32).toString('base64url');
     this.sessions.set(sid, { sid, createdAt: now, lastSeen: now, address });
+    this.flush();
     return { ok: true, sid };
   }
 
@@ -111,17 +147,30 @@ export class PairingStore {
     if (s) {
       s.deviceId = deviceId;
       s.name = name;
+      this.flush();
     }
   }
 
   /** Kick. The credential dies immediately; a new QR is required to return. */
   revoke(sid: string): boolean {
-    return this.sessions.delete(sid);
+    const gone = this.sessions.delete(sid);
+    if (gone) this.flush();
+    return gone;
   }
 
   revokeAll(): void {
     this.sessions.clear();
     this.tokens.clear();
+    this.flush();
+  }
+
+  /** Devices remembered across restarts, for the desktop UI. */
+  get remembered(): { name: string; address: string; lastSeen: number }[] {
+    return [...this.sessions.values()].map((s) => ({
+      name: s.name ?? 'Unnamed device',
+      address: s.address,
+      lastSeen: s.lastSeen,
+    }));
   }
 
   get sessionCount(): number {

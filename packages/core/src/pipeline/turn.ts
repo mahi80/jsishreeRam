@@ -1,4 +1,5 @@
 import type { AudioSource, TranscriptEntry } from './transcript.ts';
+import { assessRelevance, stripLeadingPleasantry, type RejectReason } from './relevance.ts';
 
 /**
  * Decides when a finished transcript segment should actually cost an LLM call.
@@ -21,6 +22,15 @@ const QUESTION_LEAD =
 const IMPERATIVE_LEAD =
   /^\s*(tell me|explain|describe|walk me|walk us|give me|give us|talk me|talk us|show me|share|elaborate|expand on|dive into|go through|run me)\b/i;
 
+/**
+ * System-design questions arrive as bare imperatives. "Design a RAG platform
+ * for ten million documents" has no question mark and no question word, and
+ * scored 1 against a threshold of 3 until this existed - the single most
+ * important question type in an architecture interview, silently dropped.
+ */
+const TASK_LEAD =
+  /^\s*(design|architect|build|implement|write|code|sketch|outline|model|draw|diagram|refactor|optimi[sz]e|debug|solve|scale)\b/i;
+
 /** Pure acknowledgement. Never a question no matter how it is punctuated. */
 const FILLER_ONLY =
   /^\s*(mm+|hm+|uh+|um+|ah+|oh+|ok|okay|right|yeah|yep|yes|no|nope|sure|got it|i see|cool|nice|great|perfect|exactly|makes sense|thank you|thanks|alright|gotcha|fair enough)[\s.,!?]*$/i;
@@ -40,7 +50,9 @@ export interface TurnDecision {
   fire: boolean;
   score: number;
   reasons: string[];
+  /** The question, with any leading greeting stripped. */
   question: string;
+  rejectedAs?: RejectReason;
 }
 
 export interface PendingTurn {
@@ -51,7 +63,25 @@ export interface PendingTurn {
 }
 
 export function scoreQuestion(text: string): TurnDecision {
-  const t = text.trim();
+  const raw = text.trim();
+
+  // ORDER MATTERS. Relevance is judged on the ORIGINAL text, because the
+  // greeting is precisely what the small-talk rules key on - strip it first
+  // and "Hey there, how have you been?" stops looking like a greeting at all.
+  const relevance = assessRelevance(raw);
+  if (!relevance.relevant) {
+    return {
+      fire: false,
+      score: -10,
+      reasons: [`${relevance.reason}: "${relevance.matched ?? ''}"`],
+      question: raw,
+      ...(relevance.reason ? { rejectedAs: relevance.reason } : {}),
+    };
+  }
+
+  // Only now strip, for scoring and for what the phone displays. "Hi Mahendra,
+  // tell me about your RAG work" is a real question wearing a greeting.
+  const t = stripLeadingPleasantry(raw);
   const words = t.split(/\s+/).filter(Boolean);
   const reasons: string[] = [];
   let score = 0;
@@ -61,6 +91,21 @@ export function scoreQuestion(text: string): TurnDecision {
   }
   if (words.length < 3) {
     return { fire: false, score: -10, reasons: ['too short'], question: t };
+  }
+
+  {
+    // A greeting can hide a small-talk clause too ("Hi Sarah, how's your
+    // week?"), so re-test what is left after stripping.
+    const inner = assessRelevance(t);
+    if (!inner.relevant) {
+      return {
+        fire: false,
+        score: -10,
+        reasons: [`${inner.reason}: "${inner.matched ?? ''}"`],
+        question: t,
+        ...(inner.reason ? { rejectedAs: inner.reason } : {}),
+      };
+    }
   }
 
   if (/\?\s*$/.test(t)) {
@@ -74,6 +119,10 @@ export function scoreQuestion(text: string): TurnDecision {
   if (IMPERATIVE_LEAD.test(t)) {
     score += 2;
     reasons.push('imperative');
+  }
+  if (TASK_LEAD.test(t)) {
+    score += 3;
+    reasons.push('design task');
   }
   if (words.length >= 5 && words.length <= 60) {
     score += 1;

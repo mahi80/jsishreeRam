@@ -37,6 +37,8 @@ export interface Device {
   seq: number;
   /** Set when a capture.result header has arrived and its bytes have not. */
   awaitingBinary: { id: string; kind: 'frame' | 'audio'; mime: string } | null;
+  /** True between audio.start and audio.stop: raw binary is PCM. */
+  streamingAudio: boolean;
 }
 
 export interface HubEvents {
@@ -44,6 +46,9 @@ export interface HubEvents {
   onLeave?(d: Device, reason: string): void;
   onMessage?(d: Device, msg: ClientMsg): void;
   onBinary?(d: Device, meta: { id: string; kind: string; mime: string }, data: Buffer): void;
+  /** 16 kHz mono Int16 PCM from a device microphone. */
+  onAudio?(d: Device, pcm: Int16Array): void;
+  onAudioState?(d: Device, streaming: boolean): void;
   onRosterChange?(roster: RosterEntry[]): void;
 }
 
@@ -125,6 +130,7 @@ export class Hub {
       indicatorMounted: false,
       seq: 0,
       awaitingBinary: null,
+      streamingAudio: false,
     };
     this.devices.set(device.id, device);
 
@@ -143,11 +149,27 @@ export class Hub {
       // Bytes ride in their own frame right after the JSON header. Base64 in
       // JSON would inflate a 200KB JPEG by a third and force the whole thing
       // through the string parser.
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+
+      // A pending capture header always wins - it named these exact bytes.
       const meta = d.awaitingBinary;
-      d.awaitingBinary = null;
-      if (!meta) return; // unsolicited binary: ignore rather than guess
-      this.events.onBinary?.(d, meta, Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer));
-      return;
+      if (meta) {
+        d.awaitingBinary = null;
+        this.events.onBinary?.(d, meta, buf);
+        return;
+      }
+
+      if (d.streamingAudio) {
+        // Int16 PCM. An odd length means a torn frame, so drop it rather than
+        // feed the segmenter a half sample and shift every sample after it.
+        if (buf.byteLength % 2 !== 0) return;
+        this.events.onAudio?.(
+          d,
+          new Int16Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)),
+        );
+        return;
+      }
+      return; // unsolicited binary: ignore rather than guess
     }
 
     let parsed: ClientMsg;
@@ -172,6 +194,14 @@ export class Hub {
       case 'capture.result':
         d.awaitingBinary = { id: parsed.id, kind: parsed.kind, mime: parsed.mime };
         break;
+      case 'audio.start':
+        d.streamingAudio = true;
+        this.events.onAudioState?.(d, true);
+        break;
+      case 'audio.stop':
+        d.streamingAudio = false;
+        this.events.onAudioState?.(d, false);
+        break;
       case 'pong':
         break;
     }
@@ -180,6 +210,11 @@ export class Hub {
 
   private drop(d: Device, reason: string): void {
     if (!this.devices.delete(d.id)) return;
+    // A device that vanishes mid-stream must not leave its channel armed.
+    if (d.streamingAudio) {
+      d.streamingAudio = false;
+      this.events.onAudioState?.(d, false);
+    }
     try {
       d.ws.close();
     } catch {

@@ -9,12 +9,20 @@ import {
 /**
  * Phone client.
  *
- * Design constraints that are not negotiable here:
- *  - It is read at arm's length, mid-sentence, by someone who is talking. Large
- *    type, one idea per block, no chrome competing for attention.
- *  - The first line must appear as soon as it exists, so sections render
- *    progressively rather than waiting for a complete answer.
- *  - The recording indicator can never be dismissed or hidden.
+ * Read at arm's length, mid-sentence, by someone who is talking: large type,
+ * one idea per block, no chrome. The first line appears the moment it exists.
+ * The recording indicator can never be dismissed.
+ *
+ * Three capture routes, and only these three, because of what a phone browser
+ * actually allows:
+ *  - Laptop screen  (the host captures itself on request - the phone has no
+ *    getDisplayMedia at all, so this is the ONLY way to a screen)
+ *  - Phone mic      (streamed to the host, for when the phone is the better-placed
+ *    microphone - across a table from the interviewer)
+ *  - Answer now     (manual trigger)
+ *
+ * No camera button and no "primary" tier badge - both removed at the user's
+ * request. Only the laptop's active screen is ever the visual source.
  */
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -30,8 +38,8 @@ const acc = { quick: '', points: '', code: '', detail: '' };
 
 /**
  * The pair token arrives in the URL fragment. Fragments are never sent to a
- * server, so it cannot end up in an access log or a Referer header. It is
- * stripped from the address bar the moment it is read.
+ * server, so it cannot land in an access log or a Referer header. Stripped
+ * from the address bar the moment it is read.
  */
 function readPairPayload(): PairPayload | null {
   const raw = location.hash.slice(1);
@@ -71,12 +79,12 @@ async function pair(payload: PairPayload): Promise<boolean> {
 
 async function detectCaps(): Promise<Cap[]> {
   const caps: Cap[] = ['display'];
-  // On a plain-HTTP LAN origin navigator.mediaDevices is undefined outright,
-  // so this is a real check, not a formality.
+  // On a plain-HTTP LAN origin navigator.mediaDevices is undefined, so this is
+  // a real check. Camera is deliberately NOT advertised - the phone is a mic
+  // and a screen, not a camera, in this build.
   if (!navigator.mediaDevices?.getUserMedia) return caps;
   try {
     const devices = await navigator.mediaDevices.enumerateDevices();
-    if (devices.some((d) => d.kind === 'videoinput')) caps.push('camera');
     if (devices.some((d) => d.kind === 'audioinput')) caps.push('mic');
   } catch {
     /* permissions not granted yet; advertise display only */
@@ -95,8 +103,7 @@ function send(msg: Record<string, unknown>): void {
 }
 
 async function connect(): Promise<void> {
-  const url = `wss://${location.host}/?v=${PROTOCOL_VERSION}`;
-  ws = new WebSocket(url);
+  ws = new WebSocket(`wss://${location.host}/?v=${PROTOCOL_VERSION}`);
 
   ws.onopen = async () => {
     reconnectDelay = 500;
@@ -128,9 +135,9 @@ async function connect(): Promise<void> {
 
   ws.onclose = () => {
     setRecording(null);
-    // Exponential backoff, capped. A phone that wakes from a locked screen
-    // reconnects on the first attempt; a host that is genuinely gone should
-    // not be hammered.
+    stopMic(); // a dropped socket must not leave the mic capturing to nowhere
+    // Exponential backoff, capped. A phone waking from a locked screen
+    // reconnects on the first attempt; a host that is gone is not hammered.
     setTimeout(() => void connect(), reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 10_000);
   };
@@ -152,7 +159,9 @@ function deviceName(): string {
 
 let recTimer: number | null = null;
 
-function setRecording(state: { recording: boolean; channels: string[]; startedAt: number | null } | null): void {
+function setRecording(
+  state: { recording: boolean; channels: string[]; startedAt: number | null } | null,
+): void {
   const bar = $('rec');
   const text = $('recText');
   const time = $('recTime');
@@ -177,7 +186,10 @@ function setRecording(state: { recording: boolean; channels: string[]; startedAt
   }
   bar.className = 'rec on';
   const label = state.channels
-    .map((c) => ({ system_audio: 'call audio', host_mic: 'laptop mic', device_mic: 'phone mic' })[c] ?? c)
+    .map(
+      (c) =>
+        ({ system_audio: 'call audio', host_mic: 'laptop mic', device_mic: 'phone mic' })[c] ?? c,
+    )
     .join(' + ');
   text.textContent = `Recording ${label}`;
   const started = state.startedAt ?? Date.now();
@@ -189,20 +201,29 @@ function setRecording(state: { recording: boolean; channels: string[]; startedAt
   recTimer = window.setInterval(tick, 1000);
 }
 
-function resetAnswer(question: string, tier: string, degraded: boolean): void {
+function setPending(label: string): void {
+  // A button that appears to do nothing is indistinguishable from a broken
+  // build. Show intent immediately, before any round trip.
+  $('question').textContent = label;
+  $('question').classList.remove('muted');
+  $('quick').textContent = '';
+  $('points').innerHTML = '';
+  $('codeWrap').classList.add('hidden');
+  $('detailWrap').classList.add('hidden');
+  $('quick').classList.add('thinking');
+}
+
+function resetAnswer(question: string): void {
   acc.quick = acc.points = acc.code = acc.detail = '';
   $('question').textContent = question;
   $('question').classList.remove('muted');
   $('quick').textContent = '';
+  $('quick').classList.remove('thinking');
   $('points').innerHTML = '';
   $('code').textContent = '';
   $('detail').textContent = '';
   $('codeWrap').classList.add('hidden');
   $('detailWrap').classList.add('hidden');
-  $('quick').classList.remove('thinking');
-  const badge = $('tierBadge');
-  badge.textContent = degraded ? `${tier} · fast mode` : tier;
-  badge.className = `tier ${degraded ? 'degraded' : ''}`;
 }
 
 function renderSections(): void {
@@ -245,15 +266,18 @@ function handle(msg: ServerMsg): void {
 
     case 'answer.start':
       currentAnswerId = msg.answerId;
-      resetAnswer(msg.question, msg.tier, msg.degraded);
+      resetAnswer(msg.question);
       break;
 
     case 'answer.delta': {
       if (msg.answerId !== currentAnswerId) break;
-      // Wire format: " <section> <text>"
-      const parts = msg.text.split(' ');
-      const section = parts[1] as keyof typeof acc;
-      const text = parts.slice(2).join(' ');
+      // Wire format is " <section> <text>" - a leading space, the section
+      // name, a space, then the text. Split on the FIRST two spaces only, so
+      // the text itself keeps its own spaces.
+      const first = msg.text.indexOf(' ', 1);
+      const second = msg.text.indexOf(' ', first + 1);
+      const section = msg.text.slice(first + 1, second) as keyof typeof acc;
+      const text = msg.text.slice(second + 1);
       if (section in acc) {
         acc[section] += text;
         renderSections();
@@ -263,7 +287,7 @@ function handle(msg: ServerMsg): void {
 
     case 'answer.end':
       // answerId 'none' is a host-side refusal that never had a start event,
-      // so it must NOT be filtered out by the id check below.
+      // so it must NOT be filtered out by the id check.
       if (msg.answerId !== 'none' && msg.answerId !== currentAnswerId) break;
       $('quick').classList.remove('thinking');
       if (msg.reason === 'rate_limited') {
@@ -275,10 +299,6 @@ function handle(msg: ServerMsg): void {
       }
       break;
 
-    case 'capture.request':
-      if (msg.source === 'camera') void openCamera(msg.id, msg.deadlineMs);
-      break;
-
     case 'ping':
       send({ t: 'pong' });
       break;
@@ -286,6 +306,7 @@ function handle(msg: ServerMsg): void {
     case 'error':
       $('pairMsg').textContent = msg.message;
       if (msg.fatal) {
+        stopMic();
         $('live').classList.add('hidden');
         $('bar').classList.add('hidden');
         $('pairing').classList.remove('hidden');
@@ -296,80 +317,102 @@ function handle(msg: ServerMsg): void {
 }
 
 // -----------------------------------------------------------------------------
-// camera
+// phone microphone -> streamed to the host
 // -----------------------------------------------------------------------------
 
-let camStream: MediaStream | null = null;
-let camRequestId: string | null = null;
+let micStream: MediaStream | null = null;
+let micCtx: AudioContext | null = null;
+let micNode: AudioWorkletNode | null = null;
 
-async function openCamera(requestId: string | null, _deadlineMs = 8000): Promise<void> {
-  camRequestId = requestId;
+const MIC_WORKLET = `
+class Tap extends AudioWorkletProcessor {
+  constructor(){ super(); this.buf = new Float32Array(320); this.n = 0; }
+  process(inputs){
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    for (let i=0;i<ch.length;i++){
+      this.buf[this.n++] = ch[i];
+      if (this.n === 320){
+        const out = new Int16Array(320);
+        for (let j=0;j<320;j++){ const s = Math.max(-1, Math.min(1, this.buf[j])); out[j] = s<0 ? s*0x8000 : s*0x7fff; }
+        this.port.postMessage(out.buffer, [out.buffer]);
+        this.n = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('tap', Tap);
+`;
+
+async function startMic(): Promise<void> {
+  if (micStream) return;
   try {
-    // Measured on the target phone: stream 2180ms, first frame 2267ms. That is
-    // why the host allows ~8s rather than the 2.5s a desk test would suggest -
-    // a shorter deadline expires on camera warm-up, not on the human.
-    camStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 } },
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-  } catch {
-    $('quick').textContent = 'Camera unavailable. Check permissions.';
+  } catch (e) {
+    setPending(`Microphone unavailable: ${e instanceof Error ? e.message : e}`);
+    micStream = null;
     return;
   }
-  const v = $('cam') as HTMLVideoElement;
-  v.srcObject = camStream;
-  await v.play().catch(() => undefined);
-  $('camModal').classList.remove('hidden');
+
+  // 16 kHz to match the host pipeline. An ignored sampleRate would ship audio
+  // at the wrong speed and Whisper would transcribe nonsense with no error.
+  micCtx = new AudioContext({ sampleRate: 16_000 });
+  const blob = new Blob([MIC_WORKLET], { type: 'application/javascript' });
+  const url = URL.createObjectURL(blob);
+  await micCtx.audioWorklet.addModule(url);
+  URL.revokeObjectURL(url);
+
+  send({ t: 'audio.start', sampleRate: 16_000 });
+
+  const src = micCtx.createMediaStreamSource(micStream);
+  micNode = new AudioWorkletNode(micCtx, 'tap', { numberOfInputs: 1, numberOfOutputs: 0 });
+  // Raw binary PCM on the same socket - no per-frame JSON envelope. 50 frames a
+  // second, so wrapping each would triple the bytes for nothing.
+  micNode.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
+    if (ws?.readyState === WebSocket.OPEN) ws.send(ev.data);
+  };
+  src.connect(micNode);
+
+  $('micBtn').textContent = 'Stop phone mic';
+  $('micBtn').classList.add('active');
 }
 
-function closeCamera(): void {
-  camStream?.getTracks().forEach((t) => t.stop());
-  camStream = null;
-  $('camModal').classList.add('hidden');
-}
-
-async function shoot(): Promise<void> {
-  const v = $('cam') as HTMLVideoElement;
-  // Clamp the LONGER edge: the rear camera returns portrait (measured
-  // 824x1920), so clamping width would upscale rather than shrink it.
-  const longest = Math.max(v.videoWidth, v.videoHeight);
-  const ratio = Math.min(1, 1280 / longest);
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(v.videoWidth * ratio);
-  canvas.height = Math.round(v.videoHeight * ratio);
-  canvas.getContext('2d')!.drawImage(v, 0, 0, canvas.width, canvas.height);
-
-  const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.8));
-  if (!blob || ws?.readyState !== WebSocket.OPEN) return closeCamera();
-
-  const buf = await blob.arrayBuffer();
-  // Header first, bytes in the following binary frame. Base64 inside JSON
-  // would inflate this by a third and push it through the string parser.
-  send({
-    t: 'capture.result',
-    id: camRequestId ?? `cam_${Date.now()}`,
-    kind: 'frame',
-    mime: 'image/jpeg',
-    bytes: buf.byteLength,
-    width: canvas.width,
-    height: canvas.height,
-  });
-  ws.send(buf);
-  closeCamera();
+function stopMic(): void {
+  if (!micStream) return;
+  send({ t: 'audio.stop' });
+  micStream.getTracks().forEach((t) => t.stop());
+  micNode?.disconnect();
+  void micCtx?.close();
+  micStream = null;
+  micNode = null;
+  micCtx = null;
+  $('micBtn').textContent = 'Use phone mic';
+  $('micBtn').classList.remove('active');
 }
 
 // -----------------------------------------------------------------------------
+// buttons
+// -----------------------------------------------------------------------------
 
-function setPending(label: string): void {
-  // A button that appears to do nothing is indistinguishable from a broken
-  // build. Show intent immediately, before any round trip.
-  $('question').textContent = label;
-  $('question').classList.remove('muted');
-  $('quick').textContent = '';
-  $('points').innerHTML = '';
-  $('codeWrap').classList.add('hidden');
-  $('detailWrap').classList.add('hidden');
-  $('quick').classList.add('thinking');
-}
+$('micBtn').addEventListener('click', () => {
+  if (micStream) stopMic();
+  else void startMic();
+});
+
+$('shotBtn').addEventListener('click', () => {
+  // Remote shutter: the LAPTOP screenshots itself and solves what is on it, so
+  // your hands never move to the laptop keyboard. The phone cannot screenshot
+  // its own screen - Android Chrome has no getDisplayMedia.
+  if (ws?.readyState !== WebSocket.OPEN) {
+    setPending('Not connected to the laptop.');
+    return;
+  }
+  setPending('Capturing the laptop screen…');
+  send({ t: 'answer.request', withFrame: true });
+});
 
 $('askBtn').addEventListener('click', () => {
   if (ws?.readyState !== WebSocket.OPEN) {
@@ -379,36 +422,19 @@ $('askBtn').addEventListener('click', () => {
   setPending('Thinking…');
   send({ t: 'answer.request', withFrame: false });
 });
-/**
- * Remote shutter. The phone asks the LAPTOP to screenshot itself and solve
- * what is on it, so your hands never move to the laptop keyboard mid-call.
- * The phone cannot screenshot its own screen - Android Chrome has no
- * getDisplayMedia - so this is the only way to get a screen into the model
- * without touching the machine being shared.
- */
-$('shotBtn').addEventListener('click', () => {
-  if (ws?.readyState !== WebSocket.OPEN) {
-    setPending('Not connected to the laptop.');
-    return;
-  }
-  setPending('Capturing the laptop screen…');
-  send({ t: 'answer.request', withFrame: true });
-});
 
-$('camBtn').addEventListener('click', () => void openCamera(null));
-$('camCancel').addEventListener('click', closeCamera);
-$('camShoot').addEventListener('click', () => void shoot());
+$('retry').addEventListener('click', () => location.reload());
 $('copyCode').addEventListener('click', async () => {
   await navigator.clipboard.writeText($('code').textContent ?? '');
   const b = $('copyCode');
   b.textContent = 'Copied';
   setTimeout(() => (b.textContent = 'Copy'), 1200);
 });
-$('retry').addEventListener('click', () => location.reload());
 
 function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
+  return s.replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
   );
 }
 
@@ -416,6 +442,6 @@ void (async () => {
   const payload = readPairPayload();
   if (payload && !(await pair(payload))) return;
   // No payload means an existing session cookie may still be valid; the socket
-  // upgrade will reject it if not.
+  // upgrade rejects it if not.
   await connect();
 })();

@@ -82,6 +82,22 @@ export const AnswerRequest = z.object({
   withFrame: z.boolean(),
 });
 
+/**
+ * Phone microphone streaming.
+ *
+ * After audio.start, RAW BINARY frames on the same socket are 16 kHz mono
+ * Int16 PCM - no per-frame JSON header. At 20 ms per frame that is 50 messages
+ * a second, and wrapping each in an envelope would triple the bytes and put
+ * every frame through the JSON parser for no benefit.
+ */
+export const AudioStart = z.object({
+  ...envelope,
+  t: z.literal('audio.start'),
+  sampleRate: z.literal(16_000),
+});
+
+export const AudioStop = z.object({ ...envelope, t: z.literal('audio.stop') });
+
 export const Pong = z.object({ ...envelope, t: z.literal('pong') });
 
 export const ClientMessage = z.discriminatedUnion('t', [
@@ -89,6 +105,8 @@ export const ClientMessage = z.discriminatedUnion('t', [
   CaptureResult,
   CaptureDeclined,
   AnswerRequest,
+  AudioStart,
+  AudioStop,
   Pong,
 ]);
 export type ClientMessage = z.infer<typeof ClientMessage>;
@@ -183,6 +201,8 @@ export const AnswerDelta = z.object({
   ...envelope,
   t: z.literal('answer.delta'),
   answerId: z.string(),
+  /** Which layered section this text belongs to. Explicit, not delimited. */
+  section: z.enum(['quick', 'points', 'code', 'detail']),
   text: z.string(),
 });
 

@@ -42,6 +42,11 @@
             <button id="refreshTargets">Refresh</button>
           </div>
           <p class="hint">Pick a single application window to capture just that, or leave it on the whole screen. Windows are listed only while they are open.</p>
+          <div class="actions">
+            <button id="testShot">Test capture</button>
+            <span class="badge" id="shotInfo">not captured yet</span>
+          </div>
+          <img id="shotPreview" class="shot hidden" alt="Last capture">
         </div>
         <div class="card">
           <h2>Status</h2>
@@ -57,6 +62,8 @@
       <div class="card">
         <h2>Devices</h2>
         <div id="devices" class="muted">No devices paired.</div>
+        <p class="hint">Paired devices are remembered across restarts, so you scan once. They are forgotten only if this laptop's IP address changes &mdash; reserve a static IP on your router to avoid re-pairing.</p>
+        <div class="actions"><button id="forget">Forget all devices</button></div>
       </div>
     </section>
 
