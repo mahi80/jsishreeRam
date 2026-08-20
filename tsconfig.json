@@ -1,0 +1,38 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "exactOptionalPropertyTypes": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+
+    // Everything here is consumed as SOURCE - Vite bundles the app and Vitest
+    // runs the tests, so tsc never needs to emit. That lets us keep explicit
+    // .ts import extensions (which Node's own resolver wants) without a build
+    // step, and keeps the whole workspace on ONE config instead of project
+    // references. Fewer moving parts, one command, one source of truth.
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+
+    "paths": {
+      "@ic/protocol": ["./packages/protocol/src/index.ts"],
+      "@ic/core": ["./packages/core/src/index.ts"]
+    },
+    "baseUrl": "."
+  },
+  "include": ["packages/**/*.ts", "apps/**/*.ts", "tests/**/*.ts", "*.config.ts"],
+  "exclude": ["node_modules", "**/dist", "**/out", "spike"]
+}

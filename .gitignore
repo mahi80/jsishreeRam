@@ -1,10 +1,40 @@
+# deps
 node_modules/
-certs/
-*.log
+.pnpm-store/
+
+# build output
 dist/
 out/
 release/
+build/
+*.asar
+dev-dist/
+
+# secrets & local state  -- THIS REPO IS PUBLIC
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.crt
+*.pfx
+certs/
 secrets.enc
+
+# session data - MUST NOT be committed (real interview audio / transcripts)
+recordings/
+sessions/
+*.jsonl
+!tests/fixtures/**/*.jsonl
+
+# tooling / os
+coverage/
+.vitest/
+playwright-report/
+test-results/
+*.log
+.DS_Store
+Thumbs.db
+
+# tsc incremental artefacts
+*.tsbuildinfo

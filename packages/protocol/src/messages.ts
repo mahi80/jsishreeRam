@@ -1,0 +1,275 @@
+import { z } from 'zod';
+
+/**
+ * Bumped on ANY breaking change to the shapes below. The host rejects a device
+ * whose version differs rather than half-speaking an older dialect - a phone
+ * that has been in a pocket across a redeploy is the common case, not the rare
+ * one, and a silent partial mismatch is far worse to debug than a hard refusal.
+ */
+export const PROTOCOL_VERSION = 1;
+
+// ---------------------------------------------------------------------------
+// Capabilities and roles
+// ---------------------------------------------------------------------------
+
+/** What a device can physically do. Advertised at hello; the host never assumes. */
+export const Cap = z.enum(['mic', 'system_audio', 'screen', 'camera', 'display']);
+export type Cap = z.infer<typeof Cap>;
+
+/**
+ * What the host has actually asked this device to do.
+ * v1 hardcodes the two-device assignment; the type exists so the negotiation
+ * engine can land later without a protocol break.
+ */
+export const Role = z.enum(['capture', 'viewer']);
+export type Role = z.infer<typeof Role>;
+
+export const Platform = z.enum(['windows', 'android', 'ios', 'macos', 'linux', 'unknown']);
+export type Platform = z.infer<typeof Platform>;
+
+// ---------------------------------------------------------------------------
+// Envelope
+// ---------------------------------------------------------------------------
+
+const envelope = {
+  v: z.literal(PROTOCOL_VERSION),
+  /** Monotonic per-connection. A gap means the viewer missed something. */
+  seq: z.number().int().nonnegative(),
+  ts: z.number().int(),
+};
+
+// ---------------------------------------------------------------------------
+// device -> host
+// ---------------------------------------------------------------------------
+
+export const DeviceHello = z.object({
+  ...envelope,
+  t: z.literal('device.hello'),
+  name: z.string().min(1).max(64),
+  platform: Platform,
+  caps: z.array(Cap).max(8),
+  /** Set once the device has the recording indicator mounted and visible. */
+  indicatorMounted: z.boolean(),
+});
+
+export const CaptureResult = z.object({
+  ...envelope,
+  t: z.literal('capture.result'),
+  /** Echoes CaptureRequest.id. */
+  id: z.string().min(1).max(64),
+  kind: z.enum(['frame', 'audio']),
+  mime: z.string().max(64),
+  /** Bytes ride in the NEXT binary WS frame; JSON carries only the header. */
+  bytes: z.number().int().positive(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+});
+
+export const CaptureDeclined = z.object({
+  ...envelope,
+  t: z.literal('capture.declined'),
+  id: z.string().min(1).max(64),
+  reason: z.enum(['permission_denied', 'timeout', 'no_capability', 'user_cancelled', 'error']),
+  detail: z.string().max(256).optional(),
+});
+
+/** Manual "answer this now" escape hatch - the turn gate is never the only trigger. */
+export const AnswerRequest = z.object({
+  ...envelope,
+  t: z.literal('answer.request'),
+  /** Absent = use the current transcript tail. */
+  question: z.string().max(2000).optional(),
+  withFrame: z.boolean(),
+});
+
+export const Pong = z.object({ ...envelope, t: z.literal('pong') });
+
+export const ClientMessage = z.discriminatedUnion('t', [
+  DeviceHello,
+  CaptureResult,
+  CaptureDeclined,
+  AnswerRequest,
+  Pong,
+]);
+export type ClientMessage = z.infer<typeof ClientMessage>;
+
+// ---------------------------------------------------------------------------
+// host -> device
+// ---------------------------------------------------------------------------
+
+export const HelloAck = z.object({
+  ...envelope,
+  t: z.literal('hello.ack'),
+  deviceId: z.string(),
+  role: Role,
+  sessionId: z.string(),
+});
+
+/**
+ * Consent and recording state. Sent before anything else and on every change.
+ * The viewer renders this in a bar it cannot dismiss; if the socket drops the
+ * bar goes amber ("state unknown") rather than blank.
+ */
+export const ConsentState = z.object({
+  ...envelope,
+  t: z.literal('consent.state'),
+  recording: z.boolean(),
+  /** Which inputs are live right now, named plainly for the indicator. */
+  channels: z.array(z.enum(['system_audio', 'host_mic', 'device_mic', 'screen', 'camera'])),
+  startedAt: z.number().int().nullable(),
+  /** Set true once the operator has confirmed the other party was told. */
+  disclosed: z.boolean(),
+});
+
+export const RosterEntry = z.object({
+  deviceId: z.string(),
+  name: z.string(),
+  platform: Platform,
+  caps: z.array(Cap),
+  role: Role,
+  address: z.string(),
+  /**
+   * `stale` means heartbeats stopped - routine on Android when the screen
+   * locks and timers are throttled. It is NOT grounds to revoke a capture role.
+   */
+  status: z.enum(['live', 'stale', 'gone']),
+  joinedAt: z.number().int(),
+});
+export type RosterEntry = z.infer<typeof RosterEntry>;
+
+export const RosterUpdate = z.object({
+  ...envelope,
+  t: z.literal('roster.update'),
+  devices: z.array(RosterEntry),
+});
+
+export const TranscriptSegment = z.object({
+  ...envelope,
+  t: z.literal('transcript.segment'),
+  segmentId: z.string(),
+  text: z.string(),
+  startMs: z.number().int().nonnegative(),
+  endMs: z.number().int().nonnegative(),
+  source: z.enum(['system_audio', 'host_mic', 'device_mic']),
+  /** False while a coalesced chunk is still accumulating. */
+  final: z.boolean(),
+});
+
+export const AnswerStart = z.object({
+  ...envelope,
+  t: z.literal('answer.start'),
+  answerId: z.string(),
+  question: z.string(),
+  provider: z.enum(['groq', 'gemini']),
+  model: z.string(),
+  triggeredBy: z.enum(['turn_gate', 'manual', 'frame']),
+});
+
+/**
+ * Raw token deltas. Section routing happens on the CLIENT against the
+ * SS-QUICK / SS-POINTS / SS-DETAIL markers defined in answer-format.ts -
+ * structured JSON does not stream token-by-token, so the contract is
+ * delimiters inside a plain text stream.
+ */
+export const AnswerDelta = z.object({
+  ...envelope,
+  t: z.literal('answer.delta'),
+  answerId: z.string(),
+  text: z.string(),
+});
+
+export const AnswerEnd = z.object({
+  ...envelope,
+  t: z.literal('answer.end'),
+  answerId: z.string(),
+  reason: z.enum(['complete', 'superseded', 'error', 'rate_limited', 'budget_exceeded']),
+  /** Populated on 'error' and 'rate_limited' so the phone can say something useful. */
+  detail: z.string().max(256).optional(),
+  usage: z
+    .object({
+      promptTokens: z.number().int().nonnegative(),
+      completionTokens: z.number().int().nonnegative(),
+      costUsd: z.number().nonnegative(),
+      ttftMs: z.number().int().nonnegative(),
+    })
+    .optional(),
+});
+
+export const CaptureRequest = z.object({
+  ...envelope,
+  t: z.literal('capture.request'),
+  id: z.string(),
+  kind: z.enum(['frame', 'audio']),
+  reason: z.enum(['vision_needed', 'user_requested']),
+  source: z.enum(['camera', 'screen']),
+  /**
+   * Camera gets ~8000ms, not 2500ms: cold getUserMedia on an Android rear
+   * camera plus autofocus routinely takes 1.5-3s before the user has even
+   * seen a preview, so a short deadline expires on warm-up, not on the human.
+   */
+  deadlineMs: z.number().int().positive(),
+  maxEdge: z.number().int().positive(),
+  quality: z.number().min(0.1).max(1),
+});
+
+export const HostError = z.object({
+  ...envelope,
+  t: z.literal('error'),
+  code: z.enum([
+    'protocol_version_mismatch',
+    'unauthorized',
+    'kicked',
+    'rate_limited',
+    'provider_unavailable',
+    'model_missing',
+    'internal',
+  ]),
+  message: z.string().max(512),
+  fatal: z.boolean(),
+});
+
+export const Ping = z.object({ ...envelope, t: z.literal('ping') });
+
+export const ServerMessage = z.discriminatedUnion('t', [
+  HelloAck,
+  ConsentState,
+  RosterUpdate,
+  TranscriptSegment,
+  AnswerStart,
+  AnswerDelta,
+  AnswerEnd,
+  CaptureRequest,
+  HostError,
+  Ping,
+]);
+export type ServerMessage = z.infer<typeof ServerMessage>;
+
+// ---------------------------------------------------------------------------
+// Pairing
+// ---------------------------------------------------------------------------
+
+/**
+ * QR payload. Kept small - every byte raises QR density, and this gets scanned
+ * off a laptop screen in bad light. `h` is ordered best-candidate-first and the
+ * phone races them in parallel, keeping whichever answers first.
+ */
+export const PairPayload = z.object({
+  v: z.literal(PROTOCOL_VERSION),
+  /** Candidate hosts. Multi-homed laptops are the norm, not the exception. */
+  h: z.array(z.string()).min(1).max(4),
+  p: z.number().int().positive(),
+  /** One-time pair token, 120s TTL. Travels in the URL FRAGMENT only. */
+  t: z.string().min(16),
+  /** Host display name, shown on the phone before it commits. */
+  n: z.string().max(32),
+});
+export type PairPayload = z.infer<typeof PairPayload>;
+
+export const SESSION_COOKIE = '__Host-ic_sid';
+export const PAIR_TOKEN_TTL_MS = 120_000;
+export const PAIR_ATTEMPT_LIMIT = 5;
+export const PAIR_ATTEMPT_WINDOW_MS = 60_000;
+
+/** Heartbeat cadence. A missed ping marks a device `stale`, never revokes it. */
+export const HEARTBEAT_INTERVAL_MS = 10_000;
+export const HEARTBEAT_STALE_AFTER_MS = 25_000;

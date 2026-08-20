@@ -1,0 +1,24 @@
+name: model-canary
+# Groq killed the entire Llama family on 2026-08-16 with stale docs still
+# recommending it. This is the tripwire: it asks each provider what it is
+# actually serving and fails if a model we depend on has vanished.
+# Better to learn that at 03:00 on a Tuesday than 30 seconds into an interview.
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch: {}
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run preflight
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

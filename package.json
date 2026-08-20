@@ -1,0 +1,26 @@
+{
+  "name": "interview-copilot",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint .",
+    "preflight": "node --experimental-strip-types packages/core/src/llm/preflight-cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.7.0",
+    "typescript": "^5.9.2",
+    "undici": "^7.29.0",
+    "vitest": "^4.1.11"
+  }
+}
