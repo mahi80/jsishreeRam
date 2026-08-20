@@ -160,9 +160,17 @@ export const AnswerStart = z.object({
   t: z.literal('answer.start'),
   answerId: z.string(),
   question: z.string(),
-  provider: z.enum(['groq', 'gemini']),
+  provider: z.enum(['anthropic', 'groq', 'gemini']),
   model: z.string(),
   triggeredBy: z.enum(['turn_gate', 'manual', 'frame']),
+  /**
+   * Which quality tier answered. The phone shows this, because an answer that
+   * is quietly weaker than the last one is worse than a visibly degraded one -
+   * you need to know whether to trust the depth of what you are reading.
+   */
+  tier: z.enum(['primary', 'fast']),
+  /** True when the latency breaker forced the drop rather than the operator. */
+  degraded: z.boolean(),
 });
 
 /**
