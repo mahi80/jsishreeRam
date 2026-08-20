@@ -109,8 +109,13 @@ main { padding: 3rem .9rem 6rem; }
 
 /* ---- transcript ---- */
 .transcript { margin-top: 2rem; border-top: 1px solid var(--line); padding-top: .8rem; }
-.line { font-size: .85rem; color: var(--mut); margin: .3rem 0; padding-left: .65rem; border-left: 2px solid var(--line); }
-.line.them { border-left-color: var(--accent); color: #b6b6b6; }
+.line { font-size: .95rem; color: #a9a9a9; margin: .45rem 0; padding-left: .7rem; border-left: 2px solid var(--line); }
+/* The far end is what gets answered, so it reads brighter than your own voice. */
+.line.them { border-left-color: var(--accent); color: #e2e2e2; }
+.line.me { opacity: .72; }
+
+.quick.thinking { color: var(--mut); animation: breathe 1.4s ease-in-out infinite; }
+@keyframes breathe { 0%,100% { opacity: .45 } 50% { opacity: .9 } }
 
 /* ---- bottom bar ---- */
 footer {

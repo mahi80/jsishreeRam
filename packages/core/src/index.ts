@@ -2,6 +2,7 @@ export * from './llm/models.ts';
 export * from './llm/preflight.ts';
 export * from './llm/tier-policy.ts';
 export * from './llm/answer-format.ts';
+export * from './llm/vocabulary.ts';
 export * from './audio/chunker.ts';
 export * from './audio/vad.ts';
 export * from './audio/segmenter.ts';

@@ -68,6 +68,9 @@ $('disclosed').addEventListener('change', (e) =>
 $('saveProfile').addEventListener('click', () =>
   window.ic.setProfile(($('profile') as HTMLTextAreaElement).value),
 );
+$('practice').addEventListener('change', (e) =>
+  window.ic.setPractice((e.target as HTMLInputElement).checked),
+);
 
 // pairing
 $('newPair').addEventListener('click', async () => {

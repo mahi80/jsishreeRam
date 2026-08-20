@@ -245,6 +245,7 @@ ipcMain.handle('session:stop', () => {
 ipcMain.handle('session:disclosed', (_e, v: boolean) => sessionObj?.setDisclosed(v));
 ipcMain.handle('session:profile', (_e, p: string) => sessionObj?.setProfile(p || undefined));
 ipcMain.handle('session:pinTier', (_e, t: Tier | null) => sessionObj?.pinTier(t));
+ipcMain.handle('session:practice', (_e, on: boolean) => sessionObj?.setPracticeMode(on));
 ipcMain.handle('session:answerNow', () => sessionObj?.answerNow());
 ipcMain.handle('session:screenshot', () => sessionObj?.answerFromScreen());
 ipcMain.handle('device:kick', (_e, id: string) => hub?.kick(id));

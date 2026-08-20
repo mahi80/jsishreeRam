@@ -10,6 +10,7 @@ import {
   type Chunk,
   type Tier,
 } from '@ic/core';
+import { buildAsrPrompt } from '@ic/core';
 import { transcribe, looksHallucinated, AsrError } from './llm/asr.ts';
 import { generateAnswer, AnswerError } from './llm/answer.ts';
 import type { Hub } from './net/hub.ts';
@@ -76,6 +77,14 @@ export class Session {
   private startedAt: number | null = null;
   private disclosed = false;
   private profile: string | undefined;
+  /**
+   * Normally only the far end can trigger an answer, so the app never answers
+   * a question you asked yourself. When rehearsing alone there IS no far end,
+   * and without this the app looks broken: it transcribes you perfectly and
+   * then does nothing, which is exactly how this surfaced in testing.
+   */
+  private practiceMode = false;
+  private asrPrompt = buildAsrPrompt();
 
   private inFlight: AbortController | null = null;
   private lastTtftMs: number | null = null;
@@ -108,6 +117,8 @@ export class Session {
     this.profile = profile;
     this.transcript.clear();
     this.gate.reset();
+    this.applyGate();
+    this.asrPrompt = buildAsrPrompt(this.profile);
 
     this.channels.clear();
     for (const source of channels) {
@@ -152,6 +163,21 @@ export class Session {
 
   setProfile(p: string | undefined): void {
     this.profile = p;
+    // The profile is the best source of the jargon Whisper will otherwise
+    // mangle, so it feeds the ASR prompt as well as the answer prompt.
+    this.asrPrompt = buildAsrPrompt(p);
+  }
+
+  setPracticeMode(on: boolean): void {
+    this.practiceMode = on;
+    this.applyGate();
+    this.log(`practice mode ${on ? 'ON - your own voice will trigger answers' : 'off'}`);
+  }
+
+  private applyGate(): void {
+    this.gate = new TurnGate({
+      triggerSources: this.practiceMode ? ['system_audio', 'host_mic'] : ['system_audio'],
+    });
   }
 
   pinTier(tier: Tier | null): void {
@@ -230,7 +256,13 @@ export class Session {
     }
 
     try {
-      const result = await transcribe(pcm, { apiKey });
+      const result = await transcribe(pcm, {
+        apiKey,
+        // Without this, domain jargon comes back plausibly wrong and
+        // confidently spelled: "LangGraph" -> "Langrath".
+        prompt: this.asrPrompt,
+        language: 'en',
+      });
       this.ledger.asrRequests++;
       this.ledger.asrUsd += result.costUsd;
       this.ledger.billedAudioSeconds += chunk.billedMs / 1000;
@@ -274,9 +306,26 @@ export class Session {
 
   /** Manual "answer now" from a device or the desktop. */
   answerNow(question?: string): void {
-    const q = question?.trim() || this.transcript.lastFrom('system_audio')?.text || '';
+    // Prefer the far end, but fall back to ANY channel. Looking only at
+    // system_audio meant that when rehearsing alone - where every segment
+    // arrives on the microphone - this found nothing and silently did
+    // nothing, with the failure visible only in the desktop log.
+    const q =
+      question?.trim() ||
+      this.transcript.lastFrom('system_audio')?.text ||
+      this.transcript.all.at(-1)?.text ||
+      '';
+
     if (!q) {
-      this.log('nothing to answer yet');
+      this.log('answer requested but nothing has been transcribed yet');
+      // Tell the phone. A button that does nothing and explains nothing is
+      // indistinguishable from a broken build.
+      this.hub.broadcast({
+        t: 'answer.end',
+        answerId: 'none',
+        reason: 'error',
+        detail: 'Nothing transcribed yet - say something first.',
+      });
       return;
     }
     void this.answer(q, 'manual');

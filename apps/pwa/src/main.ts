@@ -199,6 +199,7 @@ function resetAnswer(question: string, tier: string, degraded: boolean): void {
   $('detail').textContent = '';
   $('codeWrap').classList.add('hidden');
   $('detailWrap').classList.add('hidden');
+  $('quick').classList.remove('thinking');
   const badge = $('tierBadge');
   badge.textContent = degraded ? `${tier} · fast mode` : tier;
   badge.className = `tier ${degraded ? 'degraded' : ''}`;
@@ -261,9 +262,17 @@ function handle(msg: ServerMsg): void {
     }
 
     case 'answer.end':
-      if (msg.answerId !== currentAnswerId) break;
-      if (msg.reason === 'rate_limited') $('quick').textContent = 'Rate limited — try again in a moment.';
-      else if (msg.reason === 'error') $('quick').textContent = msg.detail ?? 'Something went wrong.';
+      // answerId 'none' is a host-side refusal that never had a start event,
+      // so it must NOT be filtered out by the id check below.
+      if (msg.answerId !== 'none' && msg.answerId !== currentAnswerId) break;
+      $('quick').classList.remove('thinking');
+      if (msg.reason === 'rate_limited') {
+        $('question').textContent = 'Rate limited';
+        $('quick').textContent = msg.detail ?? 'Try again in a moment.';
+      } else if (msg.reason === 'error') {
+        $('question').textContent = 'Could not answer';
+        $('quick').textContent = msg.detail ?? 'Something went wrong.';
+      }
       break;
 
     case 'capture.request':
@@ -350,7 +359,26 @@ async function shoot(): Promise<void> {
 
 // -----------------------------------------------------------------------------
 
-$('askBtn').addEventListener('click', () => send({ t: 'answer.request', withFrame: false }));
+function setPending(label: string): void {
+  // A button that appears to do nothing is indistinguishable from a broken
+  // build. Show intent immediately, before any round trip.
+  $('question').textContent = label;
+  $('question').classList.remove('muted');
+  $('quick').textContent = '';
+  $('points').innerHTML = '';
+  $('codeWrap').classList.add('hidden');
+  $('detailWrap').classList.add('hidden');
+  $('quick').classList.add('thinking');
+}
+
+$('askBtn').addEventListener('click', () => {
+  if (ws?.readyState !== WebSocket.OPEN) {
+    setPending('Not connected to the laptop.');
+    return;
+  }
+  setPending('Thinking…');
+  send({ t: 'answer.request', withFrame: false });
+});
 $('camBtn').addEventListener('click', () => void openCamera(null));
 $('camCancel').addEventListener('click', closeCamera);
 $('camShoot').addEventListener('click', () => void shoot());

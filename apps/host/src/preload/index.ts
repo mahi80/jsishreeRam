@@ -32,6 +32,7 @@ const api = {
   setDisclosed: (v: boolean) => ipcRenderer.invoke('session:disclosed', v),
   setProfile: (p: string) => ipcRenderer.invoke('session:profile', p),
   pinTier: (t: 'primary' | 'fast' | null) => ipcRenderer.invoke('session:pinTier', t),
+  setPractice: (on: boolean) => ipcRenderer.invoke('session:practice', on),
   answerNow: () => ipcRenderer.invoke('session:answerNow'),
   screenshot: () => ipcRenderer.invoke('session:screenshot'),
   kick: (id: string) => ipcRenderer.invoke('device:kick', id),
