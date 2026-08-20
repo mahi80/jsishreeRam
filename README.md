@@ -120,8 +120,10 @@ Keys are entered in the app's Settings screen and stored in **Windows DPAPI**
 via Electron `safeStorage`. They stay in the main process — never in the
 renderer, never on the phone, never in a file, never in this repo.
 
-`.env` is gitignored and `.env.example` carries names only. **This repo is
-public**: never commit a key, a cassette containing one, or real interview audio.
+`.env` is gitignored and `.env.example` carries names only. The repo was
+switched to **private** before the first push, because fixtures and session
+logs accumulate real interview audio. Keep it that way, and never commit a key
+or a recording regardless.
 
 ## Testing
 

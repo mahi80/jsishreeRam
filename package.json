@@ -20,7 +20,8 @@
     "build:host": "npm run build -w @ic/host",
     "build": "npm run build:pwa && npm run build:host",
     "dev": "npm run build:pwa && npm run dev -w @ic/host",
-    "dist": "npm run build && electron-builder --dir"
+    "dist": "npm run build && electron-builder --dir",
+    "start": "npm run build && electron apps/host"
   },
   "devDependencies": {
     "@types/node": "^24.7.0",
