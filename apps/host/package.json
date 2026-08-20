@@ -1,0 +1,20 @@
+{
+  "name": "@ic/host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./out/main/index.mjs",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.120.0",
+    "@ic/core": "*",
+    "@ic/protocol": "*",
+    "node-forge": "^1.4.0",
+    "qrcode": "^1.5.4",
+    "ws": "^8.21.3"
+  }
+}

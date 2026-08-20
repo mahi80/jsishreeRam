@@ -15,12 +15,25 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint .",
-    "preflight": "node --experimental-strip-types packages/core/src/llm/preflight-cli.ts"
+    "preflight": "node --experimental-strip-types packages/core/src/llm/preflight-cli.ts",
+    "build:pwa": "npm run build -w @ic/pwa",
+    "build:host": "npm run build -w @ic/host",
+    "build": "npm run build:pwa && npm run build:host",
+    "dev": "npm run build:pwa && npm run dev -w @ic/host",
+    "dist": "npm run build && electron-builder --dir"
   },
   "devDependencies": {
     "@types/node": "^24.7.0",
+    "@types/node-forge": "^1.3.14",
+    "@types/qrcode": "^1.5.6",
+    "@types/ws": "^8.18.1",
+    "electron": "^43.4.1",
+    "electron-builder": "^26.15.3",
+    "electron-vite": "^5.0.0",
     "typescript": "^5.9.2",
     "undici": "^7.29.0",
+    "vite": "^7.3.6",
     "vitest": "^4.1.11"
-  }
+  },
+  "main": "./apps/host/out/main/index.mjs"
 }

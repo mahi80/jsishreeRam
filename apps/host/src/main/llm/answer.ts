@@ -1,0 +1,178 @@
+import Anthropic from '@anthropic-ai/sdk';
+import {
+  AnswerStreamParser,
+  CHAT_MODELS,
+  LIVE_EFFORT,
+  buildCodingSystemPrompt,
+  buildSystemPrompt,
+  chatCostUsd,
+  modelKeyForTier,
+  type ChatModelKey,
+  type SectionDelta,
+  type Tier,
+} from '@ic/core';
+
+/**
+ * Streaming answer generation.
+ *
+ * Everything here exists to get a readable first line onto the phone fast.
+ * Effort is pinned low for live turns: Opus 5 has thinking on by default with
+ * no token budget, and depth is not worth the seconds when the reader is
+ * mid-sentence in a conversation.
+ *
+ * Three parameters that were fine on older models now return a 400 and must
+ * never be sent: temperature, top_p, top_k. So must budget_tokens. Assistant
+ * prefill is also rejected.
+ */
+
+export interface AnswerRequest {
+  apiKey: string;
+  tier: Tier;
+  /** Labelled rolling transcript. */
+  context: string;
+  question: string;
+  /** JPEG bytes for a screen or camera capture. Routes to the coding prompt. */
+  image?: { data: Buffer; mime: string } | undefined;
+  /** CV / background, so answers cite real experience rather than inventing it. */
+  profile?: string | undefined;
+  signal?: AbortSignal;
+}
+
+export interface AnswerHandlers {
+  onStart?(info: { model: string; tier: Tier }): void;
+  onDelta?(d: SectionDelta): void;
+  onFirstToken?(ttftMs: number): void;
+}
+
+export interface AnswerResult {
+  modelKey: ChatModelKey;
+  model: string;
+  tier: Tier;
+  ttftMs: number;
+  totalMs: number;
+  promptTokens: number;
+  completionTokens: number;
+  costUsd: number;
+  /** Set when the model declined rather than answered. */
+  refused: boolean;
+  text: string;
+}
+
+export class AnswerError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = 'AnswerError';
+  }
+}
+
+export async function generateAnswer(
+  req: AnswerRequest,
+  handlers: AnswerHandlers = {},
+): Promise<AnswerResult> {
+  const withImage = !!req.image;
+  const modelKey = modelKeyForTier(req.tier, withImage);
+  const model = CHAT_MODELS[modelKey];
+
+  if (withImage && !model.acceptsImages) {
+    throw new AnswerError(`${model.id} cannot accept images`, 0, false);
+  }
+
+  const client = new Anthropic({
+    // Explicit, never ambient: an inherited key from the shell would silently
+    // override what the user configured in Settings.
+    apiKey: req.apiKey,
+    maxRetries: 1,
+  });
+
+  const system = withImage ? buildCodingSystemPrompt(req.profile) : buildSystemPrompt(req.profile);
+
+  const content: Anthropic.ContentBlockParam[] = [];
+  if (req.image) {
+    content.push({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: req.image.mime as 'image/jpeg' | 'image/png',
+        data: req.image.data.toString('base64'),
+      },
+    });
+    content.push({
+      type: 'text',
+      text: `Screen capture above. Recent conversation:\n${req.context}\n\nWhat is being asked: ${req.question}`,
+    });
+  } else {
+    content.push({
+      type: 'text',
+      text: `Recent conversation:\n${req.context}\n\nAnswer this: ${req.question}`,
+    });
+  }
+
+  const parser = new AnswerStreamParser();
+  const t0 = Date.now();
+  let ttftMs = -1;
+  let full = '';
+
+  handlers.onStart?.({ model: model.id, tier: req.tier });
+
+  let final: Anthropic.Message;
+  try {
+    const stream = client.messages.stream(
+      {
+        model: model.id,
+        max_tokens: 4096,
+        system,
+        // Adaptive is the only on-mode; budget_tokens is a 400 on this model.
+        thinking: { type: 'adaptive' },
+        output_config: { effort: LIVE_EFFORT },
+        messages: [{ role: 'user', content }],
+      },
+      { signal: req.signal },
+    );
+
+    for await (const event of stream) {
+      if (event.type !== 'content_block_delta') continue;
+      if (event.delta.type !== 'text_delta') continue;
+      if (ttftMs < 0) {
+        ttftMs = Date.now() - t0;
+        handlers.onFirstToken?.(ttftMs);
+      }
+      full += event.delta.text;
+      for (const d of parser.push(event.delta.text)) handlers.onDelta?.(d);
+    }
+    for (const d of parser.end()) handlers.onDelta?.(d);
+    final = await stream.finalMessage();
+  } catch (e) {
+    if (e instanceof Anthropic.APIError) {
+      throw new AnswerError(
+        e.message,
+        e.status ?? 0,
+        e.status === 429 || (e.status ?? 0) >= 500,
+      );
+    }
+    throw new AnswerError(e instanceof Error ? e.message : String(e), 0, true);
+  }
+
+  // A policy decline returns HTTP 200 with content that is not an answer, so
+  // stop_reason has to be checked explicitly or it renders as a real reply.
+  const refused = final.stop_reason === 'refusal';
+
+  const promptTokens = final.usage.input_tokens;
+  const completionTokens = final.usage.output_tokens;
+
+  return {
+    modelKey,
+    model: model.id,
+    tier: req.tier,
+    ttftMs: ttftMs < 0 ? Date.now() - t0 : ttftMs,
+    totalMs: Date.now() - t0,
+    promptTokens,
+    completionTokens,
+    costUsd: chatCostUsd(modelKey, promptTokens, completionTokens),
+    refused,
+    text: full,
+  };
+}

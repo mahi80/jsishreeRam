@@ -1,0 +1,135 @@
+:root {
+  color-scheme: dark;
+  --bg: #0d0d0d;
+  --panel: #161616;
+  --line: #282828;
+  --fg: #ececec;
+  --mut: #8b8b8b;
+  --accent: #2f6fed;
+  --ok: #3ecf6b;
+  --bad: #f2565a;
+  --warn: #e0a83a;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+}
+
+nav {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .6rem 1rem;
+  border-bottom: 1px solid var(--line);
+  background: #111;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+nav h1 { font-size: .95rem; margin: 0 1rem 0 0; font-weight: 650; letter-spacing: .01em; }
+.spacer { flex: 1; }
+
+.tab {
+  background: transparent;
+  border: 0;
+  color: var(--mut);
+  padding: .4rem .7rem;
+  border-radius: .4rem;
+  font: inherit;
+  cursor: pointer;
+}
+.tab:hover { color: var(--fg); background: #1e1e1e; }
+.tab.active { color: var(--fg); background: #232323; }
+
+main { padding: 1rem; max-width: 1100px; }
+.panel.hidden { display: none; }
+
+.row { display: flex; gap: 1rem; flex-wrap: wrap; align-items: flex-start; }
+.grow { flex: 1; min-width: 320px; }
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  padding: 1rem;
+  margin-bottom: 1rem;
+  min-width: 300px;
+}
+.card h2 { font-size: .82rem; text-transform: uppercase; letter-spacing: .06em; color: var(--mut); margin: 0 0 .8rem; font-weight: 600; }
+
+.muted { color: var(--mut); font-weight: 400; }
+.hint { color: var(--mut); font-size: .85rem; margin: .5rem 0 0; }
+
+label.check { display: block; margin: .35rem 0; cursor: pointer; }
+input[type=checkbox] { margin-right: .5rem; accent-color: var(--accent); }
+
+.actions { display: flex; gap: .5rem; margin-top: .9rem; flex-wrap: wrap; }
+
+button {
+  background: #242424;
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  padding: .45rem .85rem;
+  font: inherit;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: #2c2c2c; }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.primary:hover:not(:disabled) { background: #3f7cf5; }
+
+textarea, input[type=password], input[type=text] {
+  width: 100%;
+  background: #0f0f0f;
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  color: var(--fg);
+  padding: .5rem .6rem;
+  font: inherit;
+  resize: vertical;
+}
+textarea:focus, input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+
+dl { display: grid; grid-template-columns: auto 1fr; gap: .35rem .9rem; margin: 0; }
+dt { color: var(--mut); }
+dd { margin: 0; }
+
+.keyrow { display: grid; grid-template-columns: 200px 1fr auto auto; gap: .6rem; align-items: center; margin-bottom: .6rem; }
+
+.badge { font-size: .75rem; padding: .2rem .5rem; border-radius: .3rem; background: #242424; color: var(--mut); border: 1px solid var(--line); }
+.badge.ok { color: var(--ok); border-color: #1e4d31; background: #10231a; }
+.badge.bad { color: var(--bad); border-color: #4d1e20; background: #231010; }
+
+.device { display: flex; align-items: center; gap: .6rem; padding: .45rem 0; border-bottom: 1px solid var(--line); }
+.device:last-child { border-bottom: 0; }
+.device button { margin-left: auto; }
+
+.dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--mut); flex: 0 0 auto; }
+.dot.live { background: var(--ok); }
+.dot.stale { background: var(--warn); }
+
+.out {
+  background: #0a0a0a;
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  padding: .7rem;
+  font: 12px/1.5 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap;
+  max-height: 260px;
+  overflow: auto;
+  margin: .8rem 0 0;
+  color: #c8c8c8;
+}
+.out.tall { max-height: 60vh; }
+
+code { background: #0a0a0a; padding: .1rem .35rem; border-radius: .25rem; font-family: ui-monospace, Consolas, monospace; }
+ol { padding-left: 1.2rem; }
+li { margin: .3rem 0; }
+img { border-radius: .4rem; display: block; }

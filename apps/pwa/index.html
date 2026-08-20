@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0d0d0d">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <title>Interview Copilot</title>
+  <link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+  <!--
+    The recording indicator mounts outside the view router and is never
+    removed. It is the one piece of UI that must survive every state, including
+    a dropped socket - where it goes amber ("state unknown") rather than blank,
+    because a blank bar reads as "not recording" and that would be a lie.
+  -->
+  <div id="rec" class="rec unknown">
+    <span class="rec-dot"></span>
+    <span id="recText">Connecting…</span>
+    <span id="recTime" class="rec-time"></span>
+  </div>
+
+  <main id="view">
+    <section id="pairing" class="center">
+      <h1>Interview Copilot</h1>
+      <p id="pairMsg" class="muted">Scan the pairing code on your laptop.</p>
+      <button id="retry" class="hidden">Try again</button>
+    </section>
+
+    <section id="live" class="hidden">
+      <div id="question" class="question muted">Listening…</div>
+
+      <div id="answer" class="answer">
+        <div id="quick" class="quick"></div>
+        <ul id="points" class="points"></ul>
+        <div id="codeWrap" class="code-wrap hidden">
+          <div class="code-head">
+            <span id="codeLang">code</span>
+            <button id="copyCode">Copy</button>
+          </div>
+          <pre id="code" class="code"></pre>
+        </div>
+        <details id="detailWrap" class="detail hidden">
+          <summary>More detail</summary>
+          <div id="detail"></div>
+        </details>
+      </div>
+
+      <div id="transcript" class="transcript"></div>
+    </section>
+  </main>
+
+  <footer id="bar" class="hidden">
+    <button id="askBtn">Answer now</button>
+    <button id="camBtn">Camera</button>
+    <span id="tierBadge" class="tier"></span>
+  </footer>
+
+  <div id="camModal" class="modal hidden">
+    <video id="cam" playsinline muted></video>
+    <div class="modal-bar">
+      <button id="camCancel">Cancel</button>
+      <button id="camShoot" class="primary">Send photo</button>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

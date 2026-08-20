@@ -20,11 +20,16 @@ export interface TranscriptEntry {
  */
 export class TranscriptRing {
   private entries: TranscriptEntry[] = [];
+  private readonly windowMs: number;
+  private readonly maxEntries: number;
 
-  constructor(
-    private readonly windowMs = 120_000,
-    private readonly maxEntries = 80,
-  ) {}
+  // Written longhand rather than as constructor parameter properties: those
+  // are TypeScript-only sugar, and Node's strip-only type removal rejects
+  // them outright, so this file could not be run directly.
+  constructor(windowMs = 120_000, maxEntries = 80) {
+    this.windowMs = windowMs;
+    this.maxEntries = maxEntries;
+  }
 
   add(e: TranscriptEntry): void {
     this.entries.push(e);

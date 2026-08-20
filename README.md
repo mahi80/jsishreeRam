@@ -11,12 +11,14 @@ streams them over the local network to a phone acting as a second screen.
 | Milestone | State |
 |---|---|
 | M0 — secure-context spike | **done** — verified on a real Android phone, see below |
-| M1 — workspace scaffold, model registry, preflight, chunker | **done** — 36 tests green |
-| M2 — LAN daemon, QR pairing, WS room, consent indicator | not started |
-| M3 — audio capture → VAD → ASR → live transcript | not started |
-| M4 — streaming answers | not started |
-| M5 — frames on demand (screen + phone camera) | not started |
-| M6 — diagnostics, packaging | not started |
+| M1 — scaffold, model registry, preflight, chunker, tier breaker | **done** |
+| M2 — LAN daemon, TLS, QR pairing, WS room, consent indicator | **done** |
+| M3 — continuous dual-channel audio, VAD, ASR, live transcript | **done** |
+| M4 — streamed answers to the phone | **done** |
+| M5 — Ctrl+Shift+S screenshot, phone camera, coding answers | **done** |
+| M6 — installer, diagnostics | not started |
+
+102 tests, typecheck clean, app boots and serves.
 
 ## M0 result — measured, not assumed
 
@@ -43,6 +45,35 @@ Two things this settles:
    so downscaling must clamp the *longer* edge.
 
 Reproduce with `spike/secure-context/` — see its README.
+
+## How it runs
+
+```bash
+npm run build     # PWA + Electron host
+npm start         # or: npm run dev
+```
+
+1. **Keys** tab — paste your Anthropic and Groq keys, hit *Check keys and models*.
+2. **Pair phone** tab — generate a code, scan it. First time on a phone, install
+   the CA from the URL shown (see M0 below).
+3. **Session** tab — tick the channels, start. The laptop shows status only;
+   answers appear on the phone.
+4. **Ctrl+Shift+S** anywhere captures the screen and sends a worked solution to
+   the phone. Nothing is drawn on the laptop, so nothing appears in a screen share.
+
+### What each device does
+
+| | Laptop | Phone |
+|---|---|---|
+| System audio (the other person) | captured | — |
+| Microphone (you) | captured | — |
+| Screen | Ctrl+Shift+S | — |
+| Camera | — | photograph a whiteboard or a second screen |
+| Answers displayed | no, deliberately | yes |
+
+Both audio channels are captured **separately**, which is what lets the app tell
+who spoke. That is why it never answers a question you asked yourself, with no
+diarization involved.
 
 ## Prerequisites
 

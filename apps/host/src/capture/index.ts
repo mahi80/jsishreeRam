@@ -1,0 +1,148 @@
+/**
+ * Hidden capture renderer.
+ *
+ * getDisplayMedia and getUserMedia are renderer-only APIs, so audio capture
+ * cannot live in the main process. This window never shows anything - there is
+ * no overlay, nothing to appear in a screen share, and nothing to hide.
+ *
+ * Two Windows-specific facts shape everything here:
+ *
+ *  1. getDisplayMedia({audio: true, video: false}) throws NotSupportedError on
+ *     Windows. A video track MUST be requested even when only audio is wanted;
+ *     we stop it immediately.
+ *
+ *  2. Loopback capture is POST-MIXER. The captured level follows the speaker
+ *     volume slider, so muted speakers record silence. That is not a bug we can
+ *     fix, so the level is reported continuously and surfaced in the UI - a
+ *     visible flat line beats a mysterious empty transcript.
+ */
+
+const TARGET_RATE = 16_000;
+const FRAME_SAMPLES = 320; // 20 ms
+
+/**
+ * Worklet source, loaded from a Blob URL rather than a bundled asset file.
+ * Worklet modules are fetched by URL at runtime, which makes them awkward for
+ * a bundler and a common source of "module failed to load" under a strict CSP.
+ * A blob has no such problem and keeps the processor beside the code that uses it.
+ */
+const WORKLET_SOURCE = `
+class PcmTap extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this._buf = new Float32Array(${FRAME_SAMPLES});
+    this._n = 0;
+  }
+  process(inputs) {
+    const input = inputs[0];
+    const ch = input && input[0];
+    if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      this._buf[this._n++] = ch[i];
+      if (this._n === ${FRAME_SAMPLES}) {
+        const out = new Int16Array(${FRAME_SAMPLES});
+        for (let j = 0; j < ${FRAME_SAMPLES}; j++) {
+          const s = Math.max(-1, Math.min(1, this._buf[j]));
+          out[j] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        this.port.postMessage(out.buffer, [out.buffer]);
+        this._n = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('pcm-tap', PcmTap);
+`;
+
+interface Channel {
+  stream: MediaStream;
+  ctx: AudioContext;
+  node: AudioWorkletNode;
+}
+
+const active = new Map<string, Channel>();
+const log = (s: string) => window.ic.captureLog(s);
+
+async function makeChannel(source: string, stream: MediaStream): Promise<void> {
+  // Ask for 16 kHz directly and let Chromium resample. Verified below, because
+  // an ignored sampleRate would silently produce audio at the wrong speed -
+  // and Whisper would transcribe chipmunks with no error anywhere.
+  const ctx = new AudioContext({ sampleRate: TARGET_RATE });
+  if (ctx.sampleRate !== TARGET_RATE) {
+    log(`WARNING: asked for ${TARGET_RATE}Hz, got ${ctx.sampleRate}Hz - transcription will be wrong`);
+  }
+
+  const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
+  const url = URL.createObjectURL(blob);
+  await ctx.audioWorklet.addModule(url);
+  URL.revokeObjectURL(url);
+
+  const src = ctx.createMediaStreamSource(stream);
+  const node = new AudioWorkletNode(ctx, 'pcm-tap', { numberOfInputs: 1, numberOfOutputs: 0 });
+  node.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => window.ic.sendPcm(source, ev.data);
+  src.connect(node);
+
+  active.set(source, { stream, ctx, node });
+  log(`${source} capturing at ${ctx.sampleRate}Hz`);
+}
+
+async function startSystemAudio(): Promise<void> {
+  // A video track is mandatory here even though we want audio only.
+  const stream = await navigator.mediaDevices.getDisplayMedia({
+    video: true,
+    audio: true,
+  });
+
+  // Drop video immediately: we only ever wanted the audio, and holding a live
+  // screen track wastes a capture pipeline and can show a capture indicator.
+  for (const t of stream.getVideoTracks()) {
+    t.stop();
+    stream.removeTrack(t);
+  }
+
+  if (stream.getAudioTracks().length === 0) {
+    throw new Error('no system audio track - loopback may be unsupported here');
+  }
+  await makeChannel('system_audio', stream);
+}
+
+async function startMic(): Promise<void> {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      // The far end has its own noise suppression; ours would fight it. But
+      // echo cancellation matters: without it the mic re-records the
+      // interviewer coming out of the speakers and both channels transcribe
+      // the same words, which destroys the speaker separation the turn gate
+      // depends on.
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
+  });
+  await makeChannel('host_mic', stream);
+}
+
+function stopAll(): void {
+  for (const [name, ch] of active) {
+    for (const t of ch.stream.getTracks()) t.stop();
+    ch.node.disconnect();
+    void ch.ctx.close();
+    log(`${name} stopped`);
+  }
+  active.clear();
+}
+
+window.ic.onCaptureStart(async (channels: string[]) => {
+  stopAll();
+  for (const c of channels) {
+    try {
+      if (c === 'system_audio') await startSystemAudio();
+      else if (c === 'host_mic') await startMic();
+    } catch (e) {
+      log(`${c} FAILED: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+});
+
+window.ic.onCaptureStop(() => stopAll());

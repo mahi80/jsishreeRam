@@ -252,6 +252,19 @@ export const ServerMessage = z.discriminatedUnion('t', [
 ]);
 export type ServerMessage = z.infer<typeof ServerMessage>;
 
+/**
+ * Omit distributed ACROSS the union rather than applied to it.
+ *
+ * Plain `Omit<ServerMessage, 'v'|'seq'|'ts'>` collapses a discriminated union
+ * into the intersection of its members, so every payload field becomes an
+ * error. Gating on `T extends any` forces the conditional type to distribute,
+ * preserving each variant.
+ */
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+/** A server message minus the envelope fields the hub stamps on for you. */
+export type ServerPayload = DistributiveOmit<ServerMessage, 'v' | 'seq' | 'ts'>;
+
 // ---------------------------------------------------------------------------
 // Pairing
 // ---------------------------------------------------------------------------

@@ -1,0 +1,9 @@
+{
+  "name": "Interview Copilot",
+  "short_name": "Copilot",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0d0d0d",
+  "theme_color": "#0d0d0d",
+  "icons": []
+}

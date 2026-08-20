@@ -1,0 +1,181 @@
+/**
+ * Control panel.
+ *
+ * A plain window. It shows session state, pairing, keys and a log - and it is
+ * never the place answers appear. Answers go to the phone, which is what keeps
+ * the laptop screen clean enough to share.
+ */
+
+interface Status {
+  server: { port: number; addresses: string[] } | null;
+  devices: {
+    deviceId: string;
+    name: string;
+    platform: string;
+    caps: string[];
+    role: string;
+    address: string;
+    status: string;
+  }[];
+  session: {
+    running: boolean;
+    startedAt: number | null;
+    channels: string[];
+    tier: string;
+    degraded: boolean;
+    transcriptLines: number;
+    lastTtftMs: number | null;
+    noiseFloorDb: Record<string, number>;
+    cost: {
+      asrUsd: number;
+      llmUsd: number;
+      asrRequests: number;
+      llmRequests: number;
+      billedAudioSeconds: number;
+      actualAudioSeconds: number;
+    };
+  } | null;
+  keys: { provider: string; present: boolean; last4: string | null }[];
+  hotkey: { accelerator: string; registered: boolean };
+}
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+// tabs
+for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('.tab'))) {
+  btn.addEventListener('click', () => {
+    for (const b of Array.from(document.querySelectorAll('.tab'))) b.classList.remove('active');
+    for (const p of Array.from(document.querySelectorAll('.panel'))) p.classList.add('hidden');
+    btn.classList.add('active');
+    $(`tab-${btn.dataset['tab']}`).classList.remove('hidden');
+  });
+}
+
+// session controls
+$('startBtn').addEventListener('click', async () => {
+  const channels: string[] = [];
+  if (($('chSystem') as HTMLInputElement).checked) channels.push('system_audio');
+  if (($('chMic') as HTMLInputElement).checked) channels.push('host_mic');
+  if (channels.length === 0) return;
+  await window.ic.startSession(channels, ($('profile') as HTMLTextAreaElement).value);
+});
+$('stopBtn').addEventListener('click', () => window.ic.stopSession());
+$('shotBtn').addEventListener('click', () => window.ic.screenshot());
+$('answerBtn').addEventListener('click', () => window.ic.answerNow());
+$('disclosed').addEventListener('change', (e) =>
+  window.ic.setDisclosed((e.target as HTMLInputElement).checked),
+);
+$('saveProfile').addEventListener('click', () =>
+  window.ic.setProfile(($('profile') as HTMLTextAreaElement).value),
+);
+
+// pairing
+$('newPair').addEventListener('click', async () => {
+  const r = await window.ic.newPairing();
+  if (!r) return;
+  $('qrWrap').innerHTML = `<img src="${r.dataUrl}" alt="Pairing QR code" width="320" height="320">`;
+  $('caUrl').textContent = r.caUrl;
+  let left = Math.round(r.expiresInMs / 1000);
+  const meta = $('pairMeta');
+  const tick = () => {
+    meta.textContent =
+      left > 0 ? `Valid for ${left}s. One use only.` : 'Expired — generate a new code.';
+    if (left-- > 0) setTimeout(tick, 1000);
+  };
+  tick();
+});
+
+// keys
+for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('.keyrow button'))) {
+  b.addEventListener('click', async () => {
+    const provider = b.dataset['key']!;
+    const input = $(`key${provider[0]!.toUpperCase()}${provider.slice(1)}`) as HTMLInputElement;
+    const res = await window.ic.setKey(provider, input.value);
+    // Clear immediately: a key sitting in a DOM input is a key in a heap dump.
+    input.value = '';
+    if (!res.ok) $('preflightOut').textContent = res.error ?? 'failed to save';
+  });
+}
+$('testKeys').addEventListener('click', async () => {
+  $('preflightOut').textContent = 'checking...';
+  const r = await window.ic.testKeys();
+  $('preflightOut').textContent = r
+    ? `${r.ok ? 'OK — every required model is live.' : 'FAILED'}\n${r.summary}`
+    : 'unavailable';
+});
+
+// live status
+function fmtUsd(n: number) {
+  return `$${n.toFixed(n < 0.01 ? 4 : 2)}`;
+}
+
+// The IPC boundary is genuinely untyped - main serialises a plain object.
+// Narrow once, here, rather than pretending the bridge is type-safe.
+window.ic.onStatus((raw) => {
+  const s = raw as Status;
+  const hk = $('hotkeyBadge');
+  hk.textContent = s.hotkey.registered ? `${s.hotkey.accelerator} ready` : 'hotkey unavailable';
+  hk.className = `badge ${s.hotkey.registered ? 'ok' : 'bad'}`;
+  $('hotkeyHint').textContent = s.hotkey.registered
+    ? `Press ${s.hotkey.accelerator} anywhere to capture the screen and send a solution to your phone.`
+    : `${s.hotkey.accelerator} is held by another application, so use the Screenshot button instead.`;
+
+  const running = !!s.session?.running;
+  ($('startBtn') as HTMLButtonElement).disabled = running;
+  ($('stopBtn') as HTMLButtonElement).disabled = !running;
+
+  const rows: [string, string][] = [];
+  rows.push(['Server', s.server ? `:${s.server.port} on ${s.server.addresses.join(', ')}` : 'not started']);
+  rows.push(['Session', running ? `recording ${s.session!.channels.join(' + ')}` : 'idle']);
+  if (s.session) {
+    rows.push(['Model tier', s.session.degraded ? `${s.session.tier} (dropped for latency)` : s.session.tier]);
+    if (s.session.lastTtftMs !== null) rows.push(['Last first-token', `${s.session.lastTtftMs} ms`]);
+    rows.push(['Transcript', `${s.session.transcriptLines} segments`]);
+    const c = s.session.cost;
+    rows.push(['Cost', `${fmtUsd(c.asrUsd + c.llmUsd)} (${c.asrRequests} ASR, ${c.llmRequests} answers)`]);
+    if (c.actualAudioSeconds > 0) {
+      const waste = c.billedAudioSeconds / Math.max(c.actualAudioSeconds, 0.001);
+      rows.push(['Billing overhead', `${waste.toFixed(2)}x audio sent`]);
+    }
+    for (const [ch, db] of Object.entries(s.session.noiseFloorDb)) {
+      rows.push([`Noise floor (${ch})`, `${db} dBFS`]);
+    }
+  }
+  rows.push([
+    'Keys',
+    s.keys.map((k) => `${k.provider}: ${k.present ? `••••${k.last4}` : 'not set'}`).join('  ·  ') || '—',
+  ]);
+  $('statusList').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+
+  $('devices').innerHTML = s.devices.length
+    ? s.devices
+        .map(
+          (d) => `<div class="device">
+            <span class="dot ${d.status}"></span>
+            <b>${escapeHtml(d.name)}</b>
+            <span class="muted">${d.platform} · ${d.address} · ${d.caps.join(', ') || 'display'}</span>
+            <button data-kick="${d.deviceId}">Remove</button>
+          </div>`,
+        )
+        .join('')
+    : '<span class="muted">No devices paired.</span>';
+
+  for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-kick]'))) {
+    b.addEventListener('click', () => window.ic.kick(b.dataset['kick']!));
+  }
+});
+
+const logOut = $('logOut');
+window.ic.allLogs().then((lines) => {
+  logOut.textContent = lines.join('\n');
+});
+window.ic.onLog((line) => {
+  logOut.textContent += (logOut.textContent ? '\n' : '') + line;
+  logOut.scrollTop = logOut.scrollHeight;
+});
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
+  );
+}
