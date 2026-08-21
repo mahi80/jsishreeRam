@@ -7,41 +7,35 @@ import {
 } from '@ic/protocol';
 
 /**
- * Phone client.
+ * Phone client - a chat interface for a live interview.
  *
- * Read at arm's length, mid-sentence, by someone who is talking: large type,
- * one idea per block, no chrome. The first line appears the moment it exists.
- * The recording indicator can never be dismissed.
+ * The thread carries three kinds of message: the interviewer's DETECTED
+ * questions, the copilot's streamed ANSWERS, and YOUR typed interjections. A
+ * thin ticker above it shows raw speech-to-text as it arrives, so you can see
+ * it is listening in real time without cluttering the conversation.
  *
- * Three capture routes, and only these three, because of what a phone browser
- * actually allows:
- *  - Laptop screen  (the host captures itself on request - the phone has no
- *    getDisplayMedia at all, so this is the ONLY way to a screen)
- *  - Phone mic      (streamed to the host, for when the phone is the better-placed
- *    microphone - across a table from the interviewer)
- *  - Answer now     (manual trigger)
+ * Read at arm's length, mid-sentence, by someone who is talking. Two rules that
+ * follow from that and are easy to break:
+ *  - The composer NEVER auto-focuses. Popping the keyboard would cover the
+ *    answer at the exact moment a live question needs reading.
+ *  - Auto-scroll only when already near the bottom. Yanking the view down while
+ *    you are reading an earlier answer is worse than a stale scroll position.
  *
- * No camera button and no "primary" tier badge - both removed at the user's
- * request. Only the laptop's active screen is ever the visual source.
+ * Three capture routes, because of what a phone browser actually allows:
+ *  - Laptop screen (the host screenshots itself; the phone has no getDisplayMedia)
+ *  - Phone mic     (streamed to the host when the phone is better placed)
+ *  - Answer that / typed question (manual triggers)
  */
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 let ws: WebSocket | null = null;
 let reconnectDelay = 500;
-let currentAnswerId: string | null = null;
-let sawFirstDelta = false;
-const acc = { quick: '', points: '', code: '', detail: '' };
 
 // -----------------------------------------------------------------------------
 // pairing
 // -----------------------------------------------------------------------------
 
-/**
- * The pair token arrives in the URL fragment. Fragments are never sent to a
- * server, so it cannot land in an access log or a Referer header. Stripped
- * from the address bar the moment it is read.
- */
 function readPairPayload(): PairPayload | null {
   const raw = location.hash.slice(1);
   if (!raw) return null;
@@ -75,14 +69,11 @@ async function pair(payload: PairPayload): Promise<boolean> {
 }
 
 // -----------------------------------------------------------------------------
-// capabilities
+// capabilities + socket
 // -----------------------------------------------------------------------------
 
 async function detectCaps(): Promise<Cap[]> {
   const caps: Cap[] = ['display'];
-  // On a plain-HTTP LAN origin navigator.mediaDevices is undefined, so this is
-  // a real check. Camera is deliberately NOT advertised - the phone is a mic
-  // and a screen, not a camera, in this build.
   if (!navigator.mediaDevices?.getUserMedia) return caps;
   try {
     const devices = await navigator.mediaDevices.enumerateDevices();
@@ -92,10 +83,6 @@ async function detectCaps(): Promise<Cap[]> {
   }
   return caps;
 }
-
-// -----------------------------------------------------------------------------
-// socket
-// -----------------------------------------------------------------------------
 
 let seq = 0;
 function send(msg: Record<string, unknown>): void {
@@ -136,9 +123,7 @@ async function connect(): Promise<void> {
 
   ws.onclose = () => {
     setRecording(null);
-    stopMic(); // a dropped socket must not leave the mic capturing to nowhere
-    // Exponential backoff, capped. A phone waking from a locked screen
-    // reconnects on the first attempt; a host that is gone is not hammered.
+    stopMic();
     setTimeout(() => void connect(), reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 10_000);
   };
@@ -155,7 +140,7 @@ function deviceName(): string {
 }
 
 // -----------------------------------------------------------------------------
-// rendering
+// recording indicator
 // -----------------------------------------------------------------------------
 
 let recTimer: number | null = null;
@@ -172,8 +157,6 @@ function setRecording(
   }
 
   if (!state) {
-    // Socket down. Amber and honest - never blank, because blank reads as
-    // "not recording" and that would be a lie.
     bar.className = 'rec unknown';
     text.textContent = 'Disconnected — recording state unknown';
     time.textContent = '';
@@ -202,52 +185,119 @@ function setRecording(
   recTimer = window.setInterval(tick, 1000);
 }
 
-function setPending(label: string): void {
-  // A button that appears to do nothing is indistinguishable from a broken
-  // build. Show intent immediately, before any round trip.
-  $('question').textContent = label;
-  $('question').classList.remove('muted');
-  $('quick').textContent = '';
-  $('points').innerHTML = '';
-  $('codeWrap').classList.add('hidden');
-  $('detailWrap').classList.add('hidden');
-  $('quick').classList.add('thinking');
+// -----------------------------------------------------------------------------
+// the thread
+// -----------------------------------------------------------------------------
+
+interface AnswerView {
+  answerId: string;
+  root: HTMLElement;
+  quick: HTMLElement;
+  points: HTMLUListElement;
+  codeWrap: HTMLElement;
+  codeLang: HTMLElement;
+  code: HTMLElement;
+  detailWrap: HTMLDetailsElement;
+  detail: HTMLElement;
+  acc: { quick: string; points: string; code: string; detail: string };
+  sawDelta: boolean;
 }
 
-function resetAnswer(question: string): void {
-  acc.quick = acc.points = acc.code = acc.detail = '';
-  $('question').textContent = question;
-  $('question').classList.remove('muted');
-  $('quick').textContent = '';
-  $('quick').classList.remove('thinking');
-  $('points').innerHTML = '';
-  $('code').textContent = '';
-  $('detail').textContent = '';
-  $('codeWrap').classList.add('hidden');
-  $('detailWrap').classList.add('hidden');
+let current: AnswerView | null = null;
+/** Text we optimistically showed as a "You" bubble, to dedupe the echo. */
+let pendingYou: string | null = null;
+
+/** Within ~120px of the bottom counts as "following along". */
+function nearBottom(): boolean {
+  const el = document.scrollingElement ?? document.documentElement;
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 140;
 }
 
-function renderSections(): void {
-  $('quick').textContent = acc.quick.trim();
+function scrollToBottom(): void {
+  const el = document.scrollingElement ?? document.documentElement;
+  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  $('jump').classList.add('hidden');
+}
 
-  const items = acc.points
+/** Append a node, following the conversation only if already at the bottom. */
+function appendMsg(node: HTMLElement): void {
+  const follow = nearBottom();
+  $('thread').appendChild(node);
+  if (follow) scrollToBottom();
+  else $('jump').classList.remove('hidden');
+}
+
+function bubble(kind: 'question' | 'you' | 'shot', who: string, text: string): void {
+  const el = document.createElement('div');
+  el.className = `msg ${kind}`;
+  el.innerHTML = `<span class="who">${escapeHtml(who)}</span>${escapeHtml(text)}`;
+  appendMsg(el);
+}
+
+function newAnswer(answerId: string): AnswerView {
+  const root = document.createElement('div');
+  root.className = 'msg answer';
+  root.innerHTML = `
+    <div class="quick thinking">Thinking…</div>
+    <ul class="points"></ul>
+    <div class="code-wrap hidden">
+      <div class="code-head"><span class="code-lang">code</span><button type="button" class="copy">Copy</button></div>
+      <pre class="code"></pre>
+    </div>
+    <details class="detail hidden"><summary>More detail</summary><div class="detail-body"></div></details>`;
+  appendMsg(root);
+
+  const view: AnswerView = {
+    answerId,
+    root,
+    quick: root.querySelector('.quick')!,
+    points: root.querySelector('.points')!,
+    codeWrap: root.querySelector('.code-wrap')!,
+    codeLang: root.querySelector('.code-lang')!,
+    code: root.querySelector('.code')!,
+    detailWrap: root.querySelector('.detail')!,
+    detail: root.querySelector('.detail-body')!,
+    acc: { quick: '', points: '', code: '', detail: '' },
+    sawDelta: false,
+  };
+  root.querySelector('.copy')!.addEventListener('click', async () => {
+    await navigator.clipboard.writeText(view.code.textContent ?? '');
+    const b = root.querySelector('.copy')!;
+    b.textContent = 'Copied';
+    setTimeout(() => (b.textContent = 'Copy'), 1200);
+  });
+  return view;
+}
+
+function renderAnswer(v: AnswerView): void {
+  v.quick.textContent = v.acc.quick.trim();
+
+  const items = v.acc.points
     .split('\n')
     .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
     .filter(Boolean);
-  $('points').innerHTML = items.map((i) => `<li>${escapeHtml(i)}</li>`).join('');
+  v.points.innerHTML = items.map((i) => `<li>${escapeHtml(i)}</li>`).join('');
 
-  const fence = /```([\w+-]*)\r?\n([\s\S]*?)(?:```|$)/.exec(acc.code);
-  const source = fence ? fence[2]! : acc.code;
+  const fence = /```([\w+-]*)\r?\n([\s\S]*?)(?:```|$)/.exec(v.acc.code);
+  const source = fence ? fence[2]! : v.acc.code;
   if (source.trim()) {
-    $('codeWrap').classList.remove('hidden');
-    $('codeLang').textContent = (fence?.[1] || 'code').toLowerCase();
-    $('code').textContent = source.replace(/\s+$/, '');
+    v.codeWrap.classList.remove('hidden');
+    v.codeLang.textContent = (fence?.[1] || 'code').toLowerCase();
+    v.code.textContent = source.replace(/\s+$/, '');
   }
+  if (v.acc.detail.trim()) {
+    v.detailWrap.classList.remove('hidden');
+    v.detail.textContent = v.acc.detail.trim();
+  }
+  if (nearBottom()) scrollToBottom();
+}
 
-  if (acc.detail.trim()) {
-    $('detailWrap').classList.remove('hidden');
-    $('detail').textContent = acc.detail.trim();
-  }
+// A short rolling ticker of raw speech, so STT is visibly live.
+const tickerLines: string[] = [];
+function pushTicker(who: 'Them' | 'You', text: string): void {
+  tickerLines.push(`${who}: ${text}`);
+  while (tickerLines.length > 2) tickerLines.shift();
+  $('ticker').innerHTML = tickerLines.map((l) => `<div>${escapeHtml(l)}</div>`).join('');
 }
 
 function handle(msg: ServerMsg): void {
@@ -256,58 +306,69 @@ function handle(msg: ServerMsg): void {
       setRecording({ recording: msg.recording, channels: msg.channels, startedAt: msg.startedAt });
       break;
 
-    case 'transcript.segment': {
-      const el = document.createElement('div');
-      el.className = `line ${msg.source === 'system_audio' ? 'them' : 'me'}`;
-      el.textContent = msg.text;
-      $('transcript').prepend(el);
-      while ($('transcript').childElementCount > 12) $('transcript').lastElementChild?.remove();
+    case 'transcript.segment':
+      pushTicker(msg.source === 'system_audio' ? 'Them' : 'You', msg.text);
+      break;
+
+    case 'answer.start': {
+      // The frame path sends two starts (a "reading screenshot" placeholder,
+      // then the real model) with the SAME id - only build one bubble.
+      if (current?.answerId === msg.answerId) break;
+
+      const q = msg.question.trim();
+      if (msg.triggeredBy === 'frame') {
+        bubble('shot', 'Screenshot', q || 'Solve what is on screen');
+      } else if (msg.triggeredBy === 'manual' && pendingYou && q === pendingYou) {
+        // We already showed this as a "You" bubble when you pressed send.
+        pendingYou = null;
+      } else {
+        bubble('question', msg.triggeredBy === 'manual' ? 'You' : 'Interviewer', q);
+      }
+
+      current = newAnswer(msg.answerId);
+      if (msg.model === 'reading screenshot') current.quick.textContent = 'Reading the screen…';
       break;
     }
-
-    case 'answer.start':
-      currentAnswerId = msg.answerId;
-      sawFirstDelta = false;
-      resetAnswer(msg.question);
-      // Hold a thinking pulse until the first token. A vision answer is ~4s to
-      // first token, and a blank body during that gap reads as a dead button
-      // and gets re-pressed - which used to abort the very answer being awaited.
-      $('quick').textContent = msg.model === 'reading screenshot' ? 'Reading the screen…' : 'Thinking…';
-      $('quick').classList.add('thinking');
-      break;
 
     case 'answer.delta': {
-      if (msg.answerId !== currentAnswerId) break;
-      if (!sawFirstDelta) {
-        sawFirstDelta = true;
-        $('quick').textContent = '';
-        $('quick').classList.remove('thinking');
+      if (!current || msg.answerId !== current.answerId) break;
+      if (!current.sawDelta) {
+        current.sawDelta = true;
+        current.quick.classList.remove('thinking');
+        current.quick.textContent = '';
       }
-      // The section is an explicit field now, not packed into the text.
-      if (msg.section in acc) {
-        acc[msg.section] += msg.text;
-        renderSections();
+      if (msg.section in current.acc) {
+        current.acc[msg.section] += msg.text;
+        renderAnswer(current);
       }
       break;
     }
 
-    case 'answer.end':
-      // answerId 'none' is a host-side refusal that never had a start event,
-      // so it must NOT be filtered out by the id check.
-      if (msg.answerId !== 'none' && msg.answerId !== currentAnswerId) break;
-      $('quick').classList.remove('thinking');
-      if (msg.reason === 'rate_limited') {
-        $('question').textContent = 'Rate limited';
-        $('quick').textContent = msg.detail ?? 'Try again in a moment.';
-      } else if (msg.reason === 'error') {
-        $('question').textContent = 'Could not answer';
-        $('quick').textContent = msg.detail ?? 'Something went wrong.';
-      } else if (msg.reason === 'superseded' && !sawFirstDelta) {
-        // Aborted before any text arrived. Say so rather than leaving the
-        // question hanging over an empty body - that was the blank screen.
-        $('quick').textContent = 'Replaced by a newer request.';
+    case 'answer.end': {
+      // answerId 'none' is a host-side refusal that never had a start event -
+      // surface it as a fresh error bubble rather than dropping it.
+      if (msg.answerId === 'none') {
+        if (msg.detail) bubble('shot', 'Copilot', msg.detail);
+        break;
       }
+      if (!current || msg.answerId !== current.answerId) break;
+      current.quick.classList.remove('thinking');
+      if (msg.reason === 'rate_limited') {
+        current.quick.textContent = current.sawDelta
+          ? current.acc.quick.trim()
+          : (msg.detail ?? 'Rate limited — try again in a moment.');
+      } else if (msg.reason === 'error') {
+        current.quick.textContent = current.sawDelta
+          ? current.acc.quick.trim()
+          : (msg.detail ?? 'Could not answer.');
+      } else if (msg.reason === 'superseded' && !current.sawDelta) {
+        // Aborted before any text arrived: drop the empty bubble entirely
+        // rather than leaving a hollow "Thinking…" in the thread.
+        current.root.remove();
+      }
+      current = null;
       break;
+    }
 
     case 'ping':
       send({ t: 'pong' });
@@ -327,7 +388,7 @@ function handle(msg: ServerMsg): void {
 }
 
 // -----------------------------------------------------------------------------
-// phone microphone -> streamed to the host
+// phone microphone -> streamed to the host  (unchanged pipeline)
 // -----------------------------------------------------------------------------
 
 let micStream: MediaStream | null = null;
@@ -362,13 +423,11 @@ async function startMic(): Promise<void> {
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
   } catch (e) {
-    setPending(`Microphone unavailable: ${e instanceof Error ? e.message : e}`);
+    bubble('shot', 'Copilot', `Microphone unavailable: ${e instanceof Error ? e.message : e}`);
     micStream = null;
     return;
   }
 
-  // 16 kHz to match the host pipeline. An ignored sampleRate would ship audio
-  // at the wrong speed and Whisper would transcribe nonsense with no error.
   micCtx = new AudioContext({ sampleRate: 16_000 });
   const blob = new Blob([MIC_WORKLET], { type: 'application/javascript' });
   const url = URL.createObjectURL(blob);
@@ -379,8 +438,6 @@ async function startMic(): Promise<void> {
 
   const src = micCtx.createMediaStreamSource(micStream);
   micNode = new AudioWorkletNode(micCtx, 'tap', { numberOfInputs: 1, numberOfOutputs: 0 });
-  // Raw binary PCM on the same socket - no per-frame JSON envelope. 50 frames a
-  // second, so wrapping each would triple the bytes for nothing.
   micNode.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
     if (ws?.readyState === WebSocket.OPEN) ws.send(ev.data);
   };
@@ -399,47 +456,53 @@ function stopMic(): void {
   micStream = null;
   micNode = null;
   micCtx = null;
-  $('micBtn').textContent = 'Use phone mic';
+  $('micBtn').textContent = 'Phone mic';
   $('micBtn').classList.remove('active');
 }
 
 // -----------------------------------------------------------------------------
-// buttons
+// composer + actions
 // -----------------------------------------------------------------------------
+
+function notConnected(): boolean {
+  if (ws?.readyState === WebSocket.OPEN) return false;
+  bubble('shot', 'Copilot', 'Not connected to the laptop.');
+  return true;
+}
+
+$('composer').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const input = $('composerInput') as HTMLInputElement;
+  const text = input.value.trim();
+  if (!text) return;
+  if (notConnected()) return;
+
+  // Optimistic "You" bubble; the matching answer.start echo is deduped.
+  bubble('you', 'You', text);
+  pendingYou = text;
+  input.value = '';
+  input.blur(); // dismiss the keyboard so the streamed answer is visible
+  send({ t: 'answer.request', withFrame: false, question: text });
+});
+
+$('shotBtn').addEventListener('click', () => {
+  if (notConnected()) return;
+  send({ t: 'answer.request', withFrame: true });
+});
+
+$('askBtn').addEventListener('click', () => {
+  // Answer the interviewer's last utterance without typing.
+  if (notConnected()) return;
+  send({ t: 'answer.request', withFrame: false });
+});
 
 $('micBtn').addEventListener('click', () => {
   if (micStream) stopMic();
   else void startMic();
 });
 
-$('shotBtn').addEventListener('click', () => {
-  // Remote shutter: the LAPTOP screenshots itself and solves what is on it, so
-  // your hands never move to the laptop keyboard. The phone cannot screenshot
-  // its own screen - Android Chrome has no getDisplayMedia.
-  if (ws?.readyState !== WebSocket.OPEN) {
-    setPending('Not connected to the laptop.');
-    return;
-  }
-  setPending('Capturing the laptop screen…');
-  send({ t: 'answer.request', withFrame: true });
-});
-
-$('askBtn').addEventListener('click', () => {
-  if (ws?.readyState !== WebSocket.OPEN) {
-    setPending('Not connected to the laptop.');
-    return;
-  }
-  setPending('Thinking…');
-  send({ t: 'answer.request', withFrame: false });
-});
-
+$('jump').addEventListener('click', scrollToBottom);
 $('retry').addEventListener('click', () => location.reload());
-$('copyCode').addEventListener('click', async () => {
-  await navigator.clipboard.writeText($('code').textContent ?? '');
-  const b = $('copyCode');
-  b.textContent = 'Copied';
-  setTimeout(() => (b.textContent = 'Copy'), 1200);
-});
 
 function escapeHtml(s: string): string {
   return s.replace(
@@ -451,7 +514,5 @@ function escapeHtml(s: string): string {
 void (async () => {
   const payload = readPairPayload();
   if (payload && !(await pair(payload))) return;
-  // No payload means an existing session cookie may still be valid; the socket
-  // upgrade rejects it if not.
   await connect();
 })();

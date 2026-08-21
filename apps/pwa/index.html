@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
   <meta name="theme-color" content="#0d0d0d">
   <link rel="manifest" href="./manifest.webmanifest">
   <title>Interview Copilot</title>
@@ -10,10 +10,9 @@
 </head>
 <body>
   <!--
-    The recording indicator mounts outside the view router and is never
-    removed. It is the one piece of UI that must survive every state, including
-    a dropped socket - where it goes amber ("state unknown") rather than blank,
-    because a blank bar reads as "not recording" and that would be a lie.
+    The recording indicator mounts outside the thread and is never removed. On a
+    dropped socket it goes amber ("state unknown") rather than blank, because a
+    blank bar reads as "not recording" and that would be a lie.
   -->
   <div id="rec" class="rec unknown">
     <span class="rec-dot"></span>
@@ -29,32 +28,25 @@
     </section>
 
     <section id="live" class="hidden">
-      <div id="question" class="question muted">Listening…</div>
-
-      <div id="answer" class="answer">
-        <div id="quick" class="quick"></div>
-        <ul id="points" class="points"></ul>
-        <div id="codeWrap" class="code-wrap hidden">
-          <div class="code-head">
-            <span id="codeLang">code</span>
-            <button id="copyCode">Copy</button>
-          </div>
-          <pre id="code" class="code"></pre>
-        </div>
-        <details id="detailWrap" class="detail hidden">
-          <summary>More detail</summary>
-          <div id="detail"></div>
-        </details>
-      </div>
-
-      <div id="transcript" class="transcript"></div>
+      <!-- Live speech-to-text feed: shows it is listening, in real time. -->
+      <div id="ticker" class="ticker"><span class="muted">Listening…</span></div>
+      <!-- The conversation: detected questions, streamed answers, your interjections. -->
+      <div id="thread" class="thread"></div>
+      <button id="jump" class="jump hidden">↓ New answer</button>
     </section>
   </main>
 
   <footer id="bar" class="hidden">
-    <button id="micBtn">Use phone mic</button>
-    <button id="shotBtn">Laptop screen</button>
-    <button id="askBtn">Answer now</button>
+    <form id="composer" class="composer">
+      <input id="composerInput" type="text" autocomplete="off"
+             enterkeyhint="send" placeholder="Type to ask your own question…">
+      <button id="sendBtn" type="submit" aria-label="Send">Send</button>
+    </form>
+    <div class="actions">
+      <button id="shotBtn" type="button">Laptop screen</button>
+      <button id="askBtn" type="button">Answer that</button>
+      <button id="micBtn" type="button">Phone mic</button>
+    </div>
   </footer>
 
   <script type="module" src="./src/main.ts"></script>
