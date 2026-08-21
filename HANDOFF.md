@@ -57,11 +57,38 @@ CA (see below).
   NEVER bundled into the installer — each user brings their own.
 - Answer speed: Fastest (Groq text / OpenAI vision) | Balanced (gpt-4o-mini) | Best (Opus 5).
 
+## Done since last handoff (2026-08-21, session 2)
+
+- **LIVE end-to-end test PASSED** on a real Android phone: screenshot answer, typed interjection,
+  and a spoken question all transcribed and streamed into the chat bubbles with real keys. The
+  previously-unproven round-trip is now proven. The pipeline works.
+- **ws crash fix** (`652faa2`): bundling `ws` broke its optional native bufferutil require, so the
+  first masked client frame crashed the whole app (`bufferUtil.unmask is not a function`) — the
+  live test caught it. Fixed by baking `WS_NO_BUFFER_UTIL`/`WS_NO_UTF_8_VALIDATE` into the bundle
+  via vite `define`. This was in the installer too.
+- **dist path fix** (`a0a3a86`): `--config apps/host/electron-builder.yml` doubled against
+  `--projectDir apps/host`; now `--config electron-builder.yml`.
+- **Rebrand to JaiShreeRam** (`403fb8f`): productName (was already set) + 5 UI strings — desktop
+  panel title/heading, PWA page title, PWA pairing heading, manifest name/short_name. Deliberately
+  NOT renamed: `app.setName('interview-copilot')` (data dir — renaming orphans keys/devices/CA) and
+  the CA subject "Interview Copilot Local CA" (already trusted by paired phones). The "Copilot"
+  speaker label in phone chat bubbles also stays.
+- **Show/hide hotkeys** (`ed19e1e`): Ctrl+Shift+2 hide panel to tray, Ctrl+Shift+0 show. Keyboard
+  access to the existing close-to-tray behaviour; `registerWindowHotkeys()` re-registers alongside
+  the screenshot hotkey (which does `unregisterAll`). Scope = laptop panel only; recording indicator
+  + consent broadcast are on the phone and untouched. See boundary note below for the reasoning.
+- **README rewritten** as a full usage guide under the JaiShreeRam name; fixed the stale
+  `Ctrl+Shift+S` claim (real default is Ctrl+Shift+1) in docs + 2 code comments.
+- **v0.1.0 released**: `github.com/mahi80/jsishreeRam/releases/tag/v0.1.0` with
+  `JaiShreeRam-Setup-0.1.0.exe` (~99 MB) attached as a release asset — NOT committed to git
+  (gitignored `release/`, near GitHub's 100 MB file cap, would bloat history). All commits pushed.
+
 ## Pending work
 
 1. **App icon** — `apps/host/build/icon.ico` (256px). electron-builder uses the default now.
-2. **Verify a LIVE answer stream** end to end with real keys — everything is tested with mocked
-   providers; the real API round-trip into the chat bubbles is the one thing unproven.
+   (Once added, cut a v0.1.1 release; icon is the most visible remaining rough edge.)
+2. **Stale exe in `release\`**: `Interview Copilot-Setup-0.1.0.exe` predates the ws fix and WILL
+   crash on phone connect — delete it so nobody installs it (left it alone as it is the user's file).
 3. **Native mobile apps (React Native)** — the user wants these so they don't type a URL. Reality
    check before building:
    - The WS protocol (`@ic/protocol`) is reusable as-is; the app is a client of the same host.
@@ -83,3 +110,10 @@ any anti-detection or covert-listening feature. The recording indicator on every
 logging are non-negotiable. BYO-key distribution and a plain installer are fine; concealment is not.
 The user renamed productName to "JaiShreeRam" themselves — that bare rename is their call; do not add
 a false "penetration testing" description or otherwise dress up its function.
+
+**Show/hide hotkey decision (session 2):** allowed it. Reasoning held: it toggles ONLY the laptop
+control-panel window, which never displays answers; it is just keyboard access to the close-to-tray
+behaviour that already existed; and the actual disclosure mechanism (un-dismissable recording
+indicator + consent broadcast) lives on every paired phone and is untouched, so hiding the laptop
+panel cannot hide from participants that recording is happening. Line for next time: window
+management OK; anything that suppresses/hides the recording indicator or consent broadcast is NOT.
