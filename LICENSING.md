@@ -87,11 +87,15 @@ Ship `release\JaiShreeRam-Setup-0.1.0.exe`. It now requires a licence.
 
 ## Day-to-day: issuing a key when a customer sends their Machine ID
 
-**Important:** you do **not** feed the Machine ID into key generation. A minted
-key is generic until it is first activated, and it **auto-locks to the
-customer's machine the moment they activate it**. So the Machine ID a customer
-sends is for your **records and support** (knowing which key is whose, and moving
-someone to a new machine later) — keep it in the key's `note`.
+There are **two locking modes** — pick per key:
+
+- **Lock on first activation (default):** mint a generic key; it auto-locks to
+  whichever machine activates it first. Simplest, and forgiving if the customer's
+  hardware changes. Keep the Machine ID they sent in the `note` for your records.
+- **Lock to a Machine ID at mint (strict):** paste the customer's Machine ID into
+  the `machineId` field when minting. The key then **only ever works on that one
+  machine** — useless to anyone else even if it leaks. Trade-off: if the customer
+  reinstalls Windows their Machine ID changes and they'll need a fresh key.
 
 To mint a key:
 
@@ -102,18 +106,24 @@ To mint a key:
      `Ravi <ravi@x.com> — MachineID: a1b2c3…`
    - **plan** — `standard`
    - **expDays** — `365` (the default; `0` = perpetual)
+   - **machineId** — leave **blank** for lock-on-activation, or paste the
+     customer's Machine ID for a strictly pre-locked key.
 3. Click **Run workflow**, wait ~15 seconds, open the run, and copy the key from
-   the **"Licence minted"** summary (`JSR-XXXX-XXXX-XXXX-XXXX`). The key is in the
-   run **summary**, not the logs.
+   the **"Licence minted"** summary (`JSR-XXXX-XXXX-XXXX-XXXX`) — it also shows
+   **Locked to**. The key is in the run **summary**, not the logs.
 4. Email that key to the customer. They paste it into the app's activation screen
-   (which also shows their Machine ID) and click **Activate** — the key locks to
-   that machine.
+   (which shows their Machine ID) and click **Activate**.
 
 CLI equivalent (key still appears on the run's summary page):
 
 ```bash
+# lock on first activation
 gh workflow run mint-license.yml --repo mahi80/jsishreeRam \
-  -f note="Ravi ravi@x.com MachineID a1b2c3" -f expDays=365
+  -f note="Ravi ravi@x.com" -f expDays=365
+
+# pre-lock to a specific Machine ID
+gh workflow run mint-license.yml --repo mahi80/jsishreeRam \
+  -f note="Ravi ravi@x.com" -f expDays=365 -f machineId=a1b2c3...
 ```
 
 **Move a customer to a new machine** (e.g. they reinstalled Windows, changing

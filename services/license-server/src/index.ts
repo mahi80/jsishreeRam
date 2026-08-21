@@ -74,18 +74,23 @@ async function activate(req: Request, env: Env): Promise<Response> {
   if (rec.revoked) return json({ error: 'revoked' }, 403);
 
   const now = Date.now();
+  // Machine lock. The fingerprint may be pre-set at mint (a key locked to one
+  // Machine ID up front) or unset (locks to the first machine that activates).
+  // Either way, a mismatch is refused.
   if (rec.fingerprint && rec.fingerprint !== fingerprint) {
     return json({ error: 'in-use' }, 409);
   }
-  // The licence term runs from FIRST activation, not from when the key was
-  // minted - a key can sit unsold and the customer still gets their full year.
-  const firstActivation = !rec.fingerprint;
+  if (!rec.fingerprint) rec.fingerprint = fingerprint;
+
+  // The licence term runs from FIRST activation (tracked by activatedAt), not
+  // from mint - a key can sit unsold, or be pre-bound, and the customer still
+  // gets their full year from when they actually start.
+  const firstActivation = !rec.activatedAt;
   const anchor = rec.activatedAt ?? now;
   const licenseExpMs = rec.expDays > 0 ? anchor + rec.expDays * 86_400_000 : 0;
   if (licenseExpMs && now > licenseExpMs) return json({ error: 'expired' }, 403);
 
   if (firstActivation) {
-    rec.fingerprint = fingerprint;
     rec.activatedAt = now;
     await env.LICENSES.put(licenseKey, JSON.stringify(rec));
   }
@@ -113,6 +118,9 @@ async function mint(req: Request, env: Env): Promise<Response> {
   // explicitly for a perpetual key.
   const rawExp = body['expDays'];
   const expDays = rawExp === undefined || rawExp === null ? 365 : Math.max(0, Math.floor(Number(rawExp)) || 0);
+  // Optional: pre-lock the key to a specific Machine ID at mint time. Blank ->
+  // the key locks to whichever machine activates it first.
+  const machineId = str(body['machineId']);
 
   const licenseKey = newLicenseKey();
   const rec: LicenseRecord = {
@@ -121,11 +129,11 @@ async function mint(req: Request, env: Env): Promise<Response> {
     createdAt: Date.now(),
     expDays,
     revoked: false,
-    fingerprint: null,
+    fingerprint: machineId || null,
     activatedAt: null,
   };
   await env.LICENSES.put(licenseKey, JSON.stringify(rec));
-  return json({ licenseKey, plan, expDays, note });
+  return json({ licenseKey, plan, expDays, note, boundTo: machineId || null });
 }
 
 async function revoke(req: Request, env: Env): Promise<Response> {

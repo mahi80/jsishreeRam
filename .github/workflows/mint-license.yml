@@ -22,6 +22,10 @@ on:
         description: 'Licence validity in days from activation (0 = perpetual)'
         required: false
         default: '365'
+      machineId:
+        description: 'Optional: lock the key to this Machine ID now (blank = lock on first activation)'
+        required: false
+        default: ''
 
 jobs:
   mint:
@@ -35,6 +39,7 @@ jobs:
           NOTE: ${{ inputs.note }}
           PLAN: ${{ inputs.plan }}
           EXP_DAYS: ${{ inputs.expDays }}
+          MACHINE_ID: ${{ inputs.machineId }}
         run: |
           set -euo pipefail
           if [ -z "${WORKER_URL:-}" ] || [ -z "${ADMIN_TOKEN:-}" ]; then
@@ -42,7 +47,8 @@ jobs:
             exit 1
           fi
           body=$(jq -nc --arg note "$NOTE" --arg plan "$PLAN" --argjson expDays "${EXP_DAYS:-0}" \
-            '{note:$note, plan:$plan, expDays:$expDays}')
+            --arg machineId "$MACHINE_ID" \
+            '{note:$note, plan:$plan, expDays:$expDays, machineId:$machineId}')
           resp=$(curl -fsS -X POST "$WORKER_URL/mint" \
             -H "authorization: Bearer $ADMIN_TOKEN" \
             -H 'content-type: application/json' \
@@ -60,5 +66,6 @@ jobs:
             echo "| Key | \`$key\` |"
             echo "| Plan | $PLAN |"
             echo "| Expiry (days) | $EXP_DAYS |"
+            echo "| Locked to | ${MACHINE_ID:-first machine to activate} |"
             echo "| Note | $NOTE |"
           } >> "$GITHUB_STEP_SUMMARY"
