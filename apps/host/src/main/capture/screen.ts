@@ -1,6 +1,27 @@
 import { desktopCapturer, screen, nativeImage } from 'electron';
 
 /**
+ * A small JPEG data URL of a captured frame, for showing on the phone so you
+ * can SEE what the model is looking at. Aggressively downscaled - this rides in
+ * one WS JSON message, so it must stay a few KB, not a few hundred.
+ */
+export function thumbnailDataUrl(jpeg: Buffer, maxEdge = 360, quality = 45): string {
+  let img = nativeImage.createFromBuffer(jpeg);
+  if (img.isEmpty()) return '';
+  const size = img.getSize();
+  const longest = Math.max(size.width, size.height);
+  if (longest > maxEdge) {
+    const r = maxEdge / longest;
+    img = img.resize({
+      width: Math.round(size.width * r),
+      height: Math.round(size.height * r),
+      quality: 'good',
+    });
+  }
+  return `data:image/jpeg;base64,${img.toJPEG(quality).toString('base64')}`;
+}
+
+/**
  * Screenshot capture for the Ctrl+Shift+S hotkey.
  *
  * Uses desktopCapturer directly in the main process. It returns a NativeImage

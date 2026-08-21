@@ -2,18 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
+  <!-- interactive-widget=resizes-content shrinks the layout viewport when the
+       soft keyboard opens, so the fixed composer rides ABOVE the keyboard
+       instead of hiding behind it. maximum-scale removed so pinch-zoom works. -->
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
   <meta name="theme-color" content="#0d0d0d">
   <link rel="manifest" href="./manifest.webmanifest">
   <title>Interview Copilot</title>
   <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
-  <!--
-    The recording indicator mounts outside the thread and is never removed. On a
-    dropped socket it goes amber ("state unknown") rather than blank, because a
-    blank bar reads as "not recording" and that would be a lie.
-  -->
   <div id="rec" class="rec unknown">
     <span class="rec-dot"></span>
     <span id="recText">Connecting…</span>
@@ -28,19 +26,19 @@
     </section>
 
     <section id="live" class="hidden">
-      <!-- Live speech-to-text feed: shows it is listening, in real time. -->
-      <div id="ticker" class="ticker"><span class="muted">Listening…</span></div>
-      <!-- The conversation: detected questions, streamed answers, your interjections. -->
-      <div id="thread" class="thread"></div>
-      <button id="jump" class="jump hidden">↓ New answer</button>
+      <!-- One thread: live speech captions, streamed answers, your interjections. -->
+      <div id="thread" class="thread">
+        <div class="hint muted">Listening… speech appears here as it is transcribed.</div>
+      </div>
+      <button id="jump" class="jump hidden">↓ Latest</button>
     </section>
   </main>
 
   <footer id="bar" class="hidden">
     <form id="composer" class="composer">
-      <input id="composerInput" type="text" autocomplete="off"
+      <input id="composerInput" type="text" autocomplete="off" maxlength="2000"
              enterkeyhint="send" placeholder="Type to ask your own question…">
-      <button id="sendBtn" type="submit" aria-label="Send">Send</button>
+      <button id="sendBtn" type="submit">Send</button>
     </form>
     <div class="actions">
       <button id="shotBtn" type="button">Laptop screen</button>

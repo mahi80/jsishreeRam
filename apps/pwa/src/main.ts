@@ -204,18 +204,24 @@ interface AnswerView {
 }
 
 let current: AnswerView | null = null;
-/** Text we optimistically showed as a "You" bubble, to dedupe the echo. */
-let pendingYou: string | null = null;
+/** Whether an optimistic "You" bubble is awaiting its echoed answer.start. */
+let pendingYou = false;
+let firstCaption = true;
 
-/** Within ~120px of the bottom counts as "following along". */
+/** Within ~140px of the bottom counts as "following along". */
 function nearBottom(): boolean {
   const el = document.scrollingElement ?? document.documentElement;
   return el.scrollHeight - el.scrollTop - el.clientHeight < 140;
 }
 
+/**
+ * Snap to the bottom. INSTANT, not smooth: a smooth animation restarted on
+ * every streamed token stutters badly on Android and fights the user if they
+ * try to scroll up mid-stream.
+ */
 function scrollToBottom(): void {
   const el = document.scrollingElement ?? document.documentElement;
-  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  el.scrollTop = el.scrollHeight;
   $('jump').classList.add('hidden');
 }
 
@@ -227,17 +233,33 @@ function appendMsg(node: HTMLElement): void {
   else $('jump').classList.remove('hidden');
 }
 
-function bubble(kind: 'question' | 'you' | 'shot', who: string, text: string): void {
+/** A live speech-to-text caption line - the continuous transcript feed. */
+function caption(who: 'Them' | 'You', text: string): void {
+  if (firstCaption) {
+    firstCaption = false;
+    $('thread').querySelector('.hint')?.remove();
+  }
   const el = document.createElement('div');
-  el.className = `msg ${kind}`;
-  el.innerHTML = `<span class="who">${escapeHtml(who)}</span>${escapeHtml(text)}`;
+  el.className = `cap ${who === 'Them' ? 'them' : 'me'}`;
+  el.innerHTML = `<span class="who">${who === 'Them' ? 'Interviewer' : 'You'}</span>${escapeHtml(text)}`;
   appendMsg(el);
 }
 
-function newAnswer(answerId: string): AnswerView {
+function bubble(kind: 'you' | 'shot', who: string, text: string, imgSrc?: string): void {
+  const el = document.createElement('div');
+  el.className = `msg ${kind}`;
+  el.innerHTML =
+    `<span class="who">${escapeHtml(who)}</span>${escapeHtml(text)}` +
+    (imgSrc ? `<img class="shot-img" alt="capture" src="${escapeHtml(imgSrc)}">` : '');
+  appendMsg(el);
+}
+
+function newAnswer(answerId: string, questionLabel?: string): AnswerView {
   const root = document.createElement('div');
   root.className = 'msg answer';
-  root.innerHTML = `
+  root.innerHTML =
+    (questionLabel ? `<div class="ansq">${escapeHtml(questionLabel)}</div>` : '') +
+    `
     <div class="quick thinking">Thinking…</div>
     <ul class="points"></ul>
     <div class="code-wrap hidden">
@@ -292,14 +314,6 @@ function renderAnswer(v: AnswerView): void {
   if (nearBottom()) scrollToBottom();
 }
 
-// A short rolling ticker of raw speech, so STT is visibly live.
-const tickerLines: string[] = [];
-function pushTicker(who: 'Them' | 'You', text: string): void {
-  tickerLines.push(`${who}: ${text}`);
-  while (tickerLines.length > 2) tickerLines.shift();
-  $('ticker').innerHTML = tickerLines.map((l) => `<div>${escapeHtml(l)}</div>`).join('');
-}
-
 function handle(msg: ServerMsg): void {
   switch (msg.t) {
     case 'consent.state':
@@ -307,7 +321,8 @@ function handle(msg: ServerMsg): void {
       break;
 
     case 'transcript.segment':
-      pushTicker(msg.source === 'system_audio' ? 'Them' : 'You', msg.text);
+      // Continuous live captions in the thread - this IS the real-time STT.
+      caption(msg.source === 'system_audio' ? 'Them' : 'You', msg.text);
       break;
 
     case 'answer.start': {
@@ -316,16 +331,20 @@ function handle(msg: ServerMsg): void {
       if (current?.answerId === msg.answerId) break;
 
       const q = msg.question.trim();
+      let header: string | undefined;
       if (msg.triggeredBy === 'frame') {
-        bubble('shot', 'Screenshot', q || 'Solve what is on screen');
-      } else if (msg.triggeredBy === 'manual' && pendingYou && q === pendingYou) {
-        // We already showed this as a "You" bubble when you pressed send.
-        pendingYou = null;
+        bubble('shot', 'Screenshot', q || 'Solve what is on screen', msg.preview);
+      } else if (msg.triggeredBy === 'manual' && pendingYou) {
+        // Already shown as a "You" bubble when you pressed send.
+        pendingYou = false;
       } else {
-        bubble('question', msg.triggeredBy === 'manual' ? 'You' : 'Interviewer', q);
+        // A detected interviewer question, or "Answer that". The question is
+        // already visible as a caption, so show it as a compact header on the
+        // answer rather than a second bold bubble.
+        header = q;
       }
 
-      current = newAnswer(msg.answerId);
+      current = newAnswer(msg.answerId, header);
       if (msg.model === 'reading screenshot') current.quick.textContent = 'Reading the screen…';
       break;
     }
@@ -345,25 +364,22 @@ function handle(msg: ServerMsg): void {
     }
 
     case 'answer.end': {
-      // answerId 'none' is a host-side refusal that never had a start event -
-      // surface it as a fresh error bubble rather than dropping it.
+      // answerId 'none' is a host-side refusal that never had a start event.
+      // Surface it AND clear any orphaned optimistic "You" bubble state.
       if (msg.answerId === 'none') {
+        pendingYou = false;
         if (msg.detail) bubble('shot', 'Copilot', msg.detail);
         break;
       }
       if (!current || msg.answerId !== current.answerId) break;
       current.quick.classList.remove('thinking');
-      if (msg.reason === 'rate_limited') {
-        current.quick.textContent = current.sawDelta
-          ? current.acc.quick.trim()
-          : (msg.detail ?? 'Rate limited — try again in a moment.');
-      } else if (msg.reason === 'error') {
-        current.quick.textContent = current.sawDelta
-          ? current.acc.quick.trim()
-          : (msg.detail ?? 'Could not answer.');
-      } else if (msg.reason === 'superseded' && !current.sawDelta) {
-        // Aborted before any text arrived: drop the empty bubble entirely
-        // rather than leaving a hollow "Thinking…" in the thread.
+      if ((msg.reason === 'rate_limited' || msg.reason === 'error') && !current.sawDelta) {
+        current.quick.textContent =
+          msg.detail ?? (msg.reason === 'rate_limited' ? 'Rate limited — try again.' : 'Could not answer.');
+      } else if (!current.sawDelta) {
+        // Any terminal reason with NO text (superseded, complete-but-empty,
+        // budget_exceeded): drop the hollow bubble rather than stranding a
+        // permanent "Thinking…" in the thread.
         current.root.remove();
       }
       current = null;
@@ -473,17 +489,32 @@ function notConnected(): boolean {
 $('composer').addEventListener('submit', (e) => {
   e.preventDefault();
   const input = $('composerInput') as HTMLInputElement;
-  const text = input.value.trim();
+  const text = input.value.trim().slice(0, 2000); // host rejects > 2000 chars
   if (!text) return;
   if (notConnected()) return;
 
-  // Optimistic "You" bubble; the matching answer.start echo is deduped.
+  // Optimistic "You" bubble; the echoed answer.start is deduped against it.
   bubble('you', 'You', text);
-  pendingYou = text;
+  pendingYou = true;
   input.value = '';
   input.blur(); // dismiss the keyboard so the streamed answer is visible
   send({ t: 'answer.request', withFrame: false, question: text });
 });
+
+/**
+ * Keep the fixed composer above the Android soft keyboard. interactive-widget
+ * in the viewport meta handles most of it, but iOS Safari ignores that flag, so
+ * offset the footer by the shrunk visual viewport as a fallback.
+ */
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const onResize = () => {
+    const overlap = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+    document.documentElement.style.setProperty('--kb', `${overlap}px`);
+  };
+  vv.addEventListener('resize', onResize);
+  vv.addEventListener('scroll', onResize);
+}
 
 $('shotBtn').addEventListener('click', () => {
   if (notConnected()) return;

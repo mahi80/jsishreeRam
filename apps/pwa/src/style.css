@@ -9,8 +9,12 @@
   --rec: #e5484d;
   --warn: #e0a83a;
   --you: #1e3a5f;
-  --rec-h: 2.5rem;
-  --bar-h: 7.2rem;
+  /* Recording-bar height, grown by the top safe-area inset in standalone PWA
+     so the thread never starts underneath it. */
+  --rec-h: calc(1.1rem + max(.5rem, env(safe-area-inset-top)));
+  --bar-h: 7.4rem;
+  /* Soft-keyboard overlap, set by the visualViewport handler (iOS fallback). */
+  --kb: 0px;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -25,6 +29,8 @@ html, body {
 
 .hidden { display: none !important; }
 .muted { color: var(--mut); }
+.hint { font-size: .9rem; padding: .5rem .2rem; }
+button { cursor: pointer; }
 
 /* ---- recording indicator: fixed, always present, never dismissable ---- */
 .rec {
@@ -49,57 +55,57 @@ html, body {
 /* ---- pairing ---- */
 .center { text-align: center; padding: 22vh 1.25rem 0; }
 .center h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
-button { cursor: pointer; }
 
-/* ---- live layout ---- */
-#live { padding-top: calc(var(--rec-h) + 2.6rem); padding-bottom: calc(var(--bar-h) + 1rem); }
-
-/* Live speech-to-text ticker, pinned under the recording bar. */
-.ticker {
-  position: fixed;
-  top: var(--rec-h);
-  left: 0;
-  right: 0;
-  z-index: 20;
-  background: linear-gradient(#0d0d0dfa, #0d0d0dd0);
-  border-bottom: 1px solid var(--line);
-  padding: .4rem .9rem;
-  font-size: .8rem;
-  line-height: 1.35;
-  color: var(--mut);
-  min-height: 2.4rem;
-  backdrop-filter: blur(4px);
+/* ---- thread (captions + answers + interjections) ---- */
+#live { padding-top: calc(var(--rec-h) + .3rem); }
+.thread {
+  padding: .5rem .8rem calc(var(--bar-h) + 1rem + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
 }
-.ticker div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ticker div:last-child { color: #cfcfcf; }
 
-/* ---- thread ---- */
-.thread { padding: .6rem .8rem 0; display: flex; flex-direction: column; gap: .7rem; }
+/* live speech caption - dim, compact, the continuous transcript */
+.cap {
+  font-size: .92rem;
+  line-height: 1.4;
+  color: #b6b6b6;
+  padding-left: .6rem;
+  border-left: 2px solid var(--line);
+}
+.cap .who {
+  font-size: .62rem;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--mut);
+  margin-right: .4rem;
+}
+.cap.them { border-left-color: var(--accent); color: #e4e4e4; }
+.cap.me { opacity: .68; }
 
-.msg { border-radius: .7rem; padding: .7rem .85rem; max-width: 100%; }
+/* message bubbles */
+.msg { border-radius: .7rem; padding: .7rem .85rem; }
 .msg .who {
   display: block;
-  font-size: .68rem;
+  font-size: .66rem;
   text-transform: uppercase;
   letter-spacing: .06em;
   color: var(--mut);
   margin-bottom: .25rem;
 }
 
-/* interviewer question */
-.msg.question { background: var(--card); border: 1px solid var(--line); align-self: stretch; font-size: 1.02rem; }
-.msg.question .who { color: var(--accent); }
-
 /* your typed interjection */
-.msg.you { background: var(--you); align-self: flex-end; max-width: 88%; font-size: 1.02rem; }
+.msg.you { background: var(--you); align-self: flex-end; max-width: 88%; font-size: 1.02rem; margin: .4rem 0; }
 .msg.you .who { color: #9cc2ff; }
 
 /* screenshot / system notice */
-.msg.shot { background: #201a10; border: 1px solid #4a3a1a; font-size: .92rem; color: #e9dcc0; }
+.msg.shot { background: #201a10; border: 1px solid #4a3a1a; font-size: .92rem; color: #e9dcc0; margin: .4rem 0; }
 .msg.shot .who { color: var(--warn); }
+.shot-img { display: block; width: 100%; max-height: 220px; object-fit: contain; margin-top: .5rem; border-radius: .4rem; border: 1px solid var(--line); }
 
 /* copilot answer */
-.msg.answer { background: transparent; padding: .2rem .1rem; }
+.msg.answer { background: transparent; padding: .3rem .1rem .5rem; margin: .2rem 0 .6rem; border-top: 1px solid var(--line); }
+.msg.answer .ansq { font-size: .82rem; color: var(--mut); margin-bottom: .4rem; }
 .msg.answer .quick {
   font-size: 1.42rem;
   line-height: 1.34;
@@ -117,14 +123,14 @@ button { cursor: pointer; }
 .code-wrap { background: var(--card); border: 1px solid var(--line); border-radius: .55rem; overflow: hidden; margin-top: .7rem; }
 .code-head {
   display: flex; align-items: center;
-  padding: .35rem .5rem .35rem .7rem;
+  padding: .3rem .5rem .3rem .7rem;
   border-bottom: 1px solid var(--line);
   font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; color: var(--mut);
 }
 .code-head .copy {
   margin-left: auto; background: #242424; color: var(--fg);
-  border: 1px solid var(--line); border-radius: .35rem; padding: .28rem .7rem;
-  font: inherit; font-size: .75rem;
+  border: 1px solid var(--line); border-radius: .4rem; padding: .5rem .8rem;
+  font: inherit; font-size: .8rem; min-height: 40px;
 }
 .code {
   margin: 0; padding: .7rem; overflow-x: auto;
@@ -132,26 +138,27 @@ button { cursor: pointer; }
   white-space: pre; color: #d8d8d8;
 }
 .detail { margin-top: .6rem; }
-.detail summary { color: var(--accent); cursor: pointer; font-size: .92rem; }
+.detail summary { color: var(--accent); cursor: pointer; font-size: .92rem; padding: .3rem 0; }
 .detail .detail-body { margin-top: .5rem; color: #cfcfcf; font-size: .97rem; }
 
-/* jump-to-latest affordance when you have scrolled up */
+/* jump-to-latest when scrolled up, above the composer and the keyboard */
 .jump {
   position: fixed;
   left: 50%;
   transform: translateX(-50%);
-  bottom: calc(var(--bar-h) + .6rem);
+  bottom: calc(var(--bar-h) + .6rem + var(--kb) + env(safe-area-inset-bottom));
   z-index: 30;
   background: var(--accent); color: #fff; border: 0;
-  border-radius: 1.2rem; padding: .5rem 1rem; font: inherit; font-size: .85rem; font-weight: 600;
+  border-radius: 1.2rem; padding: .55rem 1.1rem; font: inherit; font-size: .85rem; font-weight: 600;
   box-shadow: 0 4px 14px #0008;
 }
 
-/* ---- composer + actions ---- */
+/* ---- composer + actions, lifted above the keyboard by --kb (iOS fallback) ---- */
 footer {
   position: fixed;
   inset: auto 0 0 0;
   z-index: 25;
+  transform: translateY(calc(-1 * var(--kb)));
   background: #111;
   border-top: 1px solid var(--line);
   padding: .55rem .7rem calc(.55rem + env(safe-area-inset-bottom));
@@ -160,16 +167,16 @@ footer {
 .composer input {
   flex: 1; min-width: 0;
   background: #0f0f0f; border: 1px solid var(--line); border-radius: 1.3rem;
-  color: var(--fg); padding: .7rem 1rem; font: inherit;
+  color: var(--fg); padding: .75rem 1rem; font: inherit; min-height: 44px;
 }
 .composer input:focus { outline: none; border-color: var(--accent); }
 .composer button {
   background: var(--accent); color: #fff; border: 0;
-  border-radius: 1.3rem; padding: 0 1.1rem; font: inherit; font-weight: 600;
+  border-radius: 1.3rem; padding: 0 1.2rem; font: inherit; font-weight: 600; min-height: 44px;
 }
 .actions { display: flex; gap: .5rem; margin-top: .5rem; }
 .actions button {
-  flex: 1; min-width: 0;
+  flex: 1; min-width: 0; min-height: 44px;
   padding: .55rem .3rem; font: inherit; font-size: .85rem; font-weight: 600;
   white-space: nowrap;
   background: #242424; color: var(--fg); border: 1px solid var(--line); border-radius: .5rem;

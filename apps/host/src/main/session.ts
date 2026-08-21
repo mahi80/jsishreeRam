@@ -25,7 +25,7 @@ import { generateAnswer, AnswerError } from './llm/answer.ts';
 import { generateAnswerOpenAiCompat, OpenAiChatError } from './llm/openai-chat.ts';
 import type { Hub } from './net/hub.ts';
 import type { SecretStore } from './secrets/store.ts';
-import { normalizeFrame, type CapturedFrame } from './capture/screen.ts';
+import { normalizeFrame, thumbnailDataUrl, type CapturedFrame } from './capture/screen.ts';
 import { captureTarget } from './capture/frame.ts';
 
 /**
@@ -167,8 +167,8 @@ export class Session {
     this.channels.clear();
     for (const source of channels) {
       this.channels.set(source, {
-        segmenter: new Segmenter({ source, hangoverMs: 500, maxUtteranceMs: 15_000 }),
-        chunker: new Chunker({ asrModel: 'groq-asr', maxHoldMs: 4_000 }),
+        segmenter: new Segmenter({ source, hangoverMs: 450, maxUtteranceMs: 8_000 }),
+        chunker: new Chunker({ asrModel: 'groq-asr', maxHoldMs: 1_500 }),
         pending: new Map(),
       });
     }
@@ -302,8 +302,8 @@ export class Session {
     if (on) {
       if (this.channels.has(source)) return;
       this.channels.set(source, {
-        segmenter: new Segmenter({ source, hangoverMs: 500, maxUtteranceMs: 15_000 }),
-        chunker: new Chunker({ asrModel: 'groq-asr', maxHoldMs: 4_000 }),
+        segmenter: new Segmenter({ source, hangoverMs: 450, maxUtteranceMs: 8_000 }),
+        chunker: new Chunker({ asrModel: 'groq-asr', maxHoldMs: 1_500 }),
         pending: new Map(),
       });
       this.log(`channel opened: ${source}`);
@@ -566,7 +566,12 @@ export class Session {
       this.log(`turn-gate answer skipped: a ${this.inFlightKind} answer is still in flight`);
       return;
     }
-    if (protectedTurn && this.inFlightProtected && now - this.inFlightStartedAt < 2_000) {
+    // The 2s guard is ONLY for an impatient double-tap of the SCREENSHOT
+    // shutter. It must never swallow a distinct typed interjection - a second
+    // typed question is a new question and should supersede, not vanish. Scoped
+    // to frame-vs-frame; a manual/typed turn always proceeds (aborting the one
+    // in flight below).
+    if (triggeredBy === 'frame' && this.inFlightKind === 'frame' && now - this.inFlightStartedAt < 1_500) {
       this.log('duplicate screenshot ignored - the previous one is still being answered');
       return;
     }
@@ -583,8 +588,9 @@ export class Session {
     const answerId = randomUUID();
     const state = this.tierPolicy.state;
     if (frame) {
-      // Tell the phone the model is reading the screenshot, so the ~4s vision
-      // latency reads as progress rather than a dead button.
+      // Tell the phone the model is reading the screenshot, and send a
+      // thumbnail so you can SEE what was captured. The ~4s vision latency then
+      // reads as progress rather than a dead button.
       this.hub.broadcast({
         t: 'answer.start',
         answerId,
@@ -594,6 +600,7 @@ export class Session {
         triggeredBy,
         tier: state.tier,
         degraded: state.degraded,
+        preview: thumbnailDataUrl(frame.data),
       });
     }
 

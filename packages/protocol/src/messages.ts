@@ -189,6 +189,11 @@ export const AnswerStart = z.object({
   tier: z.enum(['primary', 'fast']),
   /** True when the latency breaker forced the drop rather than the operator. */
   degraded: z.boolean(),
+  /**
+   * For a screenshot/camera answer: a small JPEG data URL of what was captured,
+   * so the phone can show you exactly what the model is looking at.
+   */
+  preview: z.string().optional(),
 });
 
 /**

@@ -36,15 +36,21 @@ delete process.env['GROQ_API_KEY'];
  * report which one won, and let the user override it.
  */
 const HOTKEY_CANDIDATES = [
-  // A single function key is the easiest one-handed press and is rarely claimed
-  // globally, so F8 leads. Ctrl+Shift+S stays as a familiar fallback. Ctrl+A is
-  // deliberately absent - registering it globally would hijack Select-All
-  // everywhere on the system, breaking text selection in every other app.
+  // Lead with modifier COMBOS, not bare F-keys. On many laptops (this HP
+  // OmniBook included) the function row is wired to hardware media keys -
+  // volume, brightness - unless Fn-lock is on, so F8 literally changes the
+  // volume. A 2-3 modifier combo cannot collide with a media key.
+  //
+  // Ctrl+A is deliberately absent - a global Ctrl+A would hijack Select-All
+  // across the whole system.
+  'CommandOrControl+Shift+1',
+  'CommandOrControl+Alt+S',
+  'Alt+Shift+S',
+  'CommandOrControl+Shift+Space',
+  'CommandOrControl+Alt+C',
+  // F-keys last, for anyone whose Fn-lock is on and wants a single press.
   'F8',
   'F9',
-  'CommandOrControl+Shift+S',
-  'CommandOrControl+Alt+S',
-  'Alt+Shift+C',
 ];
 let activeHotkey = HOTKEY_CANDIDATES[0]!;
 let tray: Tray | null = null;
