@@ -3,7 +3,12 @@ import { preflight, CHAT_MODELS, ASR_MODELS } from '@ic/core';
 import { useMockNet, json } from '../support/mock-net.ts';
 
 const LIVE_ANTHROPIC = [CHAT_MODELS['claude-primary'].id, CHAT_MODELS['claude-fast'].id];
-const LIVE_GROQ = [CHAT_MODELS['groq-overflow'].id, ASR_MODELS['groq-asr'].id];
+// Every REQUIRED Groq model the registry now depends on, or preflight flags a gap.
+const LIVE_GROQ = [
+  CHAT_MODELS['groq-fast'].id,
+  CHAT_MODELS['groq-overflow'].id,
+  ASR_MODELS['groq-asr'].id,
+];
 
 describe('preflight', () => {
   const agent = useMockNet();
@@ -60,9 +65,9 @@ describe('preflight', () => {
   });
 
   it('fails, and names the replacement, when a model was decommissioned', async () => {
-    // Groq serves everything EXCEPT the chat model we configured.
+    // Groq serves the ASR and the fast model, but NOT the overflow one.
     stubAnthropic(LIVE_ANTHROPIC);
-    stubGroq([ASR_MODELS['groq-asr'].id, 'llama-3.3-70b-versatile']);
+    stubGroq([CHAT_MODELS['groq-fast'].id, ASR_MODELS['groq-asr'].id, 'llama-3.3-70b-versatile']);
 
     const r = await preflight(keys);
     expect(r.ok).toBe(false);
@@ -71,16 +76,15 @@ describe('preflight', () => {
     expect(r.summary).toContain('GONE');
   });
 
-  it('reports a known decommission date and replacement when the dead ID is the configured one', async () => {
-    // Simulate a repo that still had the old ID pinned.
+  it('reports every configured Groq model when Groq serves none of them', async () => {
     stubAnthropic(LIVE_ANTHROPIC);
     stubGroq([]);
 
     const r = await preflight(keys);
     expect(r.ok).toBe(false);
-    // Both groq models are absent; each is reported.
+    // All three required Groq models are absent; each is reported.
     expect(r.missing.map((m) => m.id).sort()).toEqual(
-      [CHAT_MODELS['groq-overflow'].id, ASR_MODELS['groq-asr'].id].sort(),
+      [CHAT_MODELS['groq-fast'].id, CHAT_MODELS['groq-overflow'].id, ASR_MODELS['groq-asr'].id].sort(),
     );
   });
 

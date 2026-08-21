@@ -178,7 +178,7 @@ export const AnswerStart = z.object({
   t: z.literal('answer.start'),
   answerId: z.string(),
   question: z.string(),
-  provider: z.enum(['anthropic', 'groq', 'gemini']),
+  provider: z.enum(['anthropic', 'groq', 'gemini', 'openai']),
   model: z.string(),
   triggeredBy: z.enum(['turn_gate', 'manual', 'frame']),
   /**

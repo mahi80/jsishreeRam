@@ -1,9 +1,9 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, safeStorage, session as electronSession, desktopCapturer, shell } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, session as electronSession, desktopCapturer, shell, Tray } from 'electron';
 import { join } from 'node:path';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 import QRCode from 'qrcode';
-import { preflight, type AudioSource, type ProviderId, type Tier } from '@ic/core';
+import { preflight, type AnswerPreference, type AudioSource, type ProviderId, type Tier } from '@ic/core';
 import { PROTOCOL_VERSION, type PairPayload } from '@ic/protocol';
 import { Hub } from './net/hub.ts';
 import { PairingStore } from './net/pairing.ts';
@@ -36,13 +36,20 @@ delete process.env['GROQ_API_KEY'];
  * report which one won, and let the user override it.
  */
 const HOTKEY_CANDIDATES = [
+  // A single function key is the easiest one-handed press and is rarely claimed
+  // globally, so F8 leads. Ctrl+Shift+S stays as a familiar fallback. Ctrl+A is
+  // deliberately absent - registering it globally would hijack Select-All
+  // everywhere on the system, breaking text selection in every other app.
+  'F8',
+  'F9',
   'CommandOrControl+Shift+S',
   'CommandOrControl+Alt+S',
-  'CommandOrControl+Shift+Space',
   'Alt+Shift+C',
-  'CommandOrControl+Alt+C',
 ];
 let activeHotkey = HOTKEY_CANDIDATES[0]!;
+let tray: Tray | null = null;
+/** Set true only by the tray's Quit item, so closing the window hides it. */
+let reallyQuitting = false;
 
 /**
  * Set BEFORE app.whenReady(): app.getPath('userData') is derived from the app
@@ -107,7 +114,8 @@ function pushStatus(): void {
     server: server ? { port: server.port, addresses: server.addresses } : null,
     devices: hub?.roster ?? [],
     session: sessionObj?.status ?? null,
-    keys: secrets?.summary(['anthropic', 'groq']) ?? [],
+    keys: secrets?.summary(['anthropic', 'groq', 'openai']) ?? [],
+    answerPref: sessionObj?.preference ?? 'best',
     hotkey: {
       accelerator: activeHotkey,
       registered: globalShortcut.isRegistered(activeHotkey),
@@ -139,6 +147,17 @@ function createMainWindow(): void {
 
   mainWindow.once('ready-to-show', () => mainWindow?.show());
   mainWindow.on('closed', () => (mainWindow = null));
+
+  // Closing the window HIDES it rather than quitting - the server, the session
+  // and the paired phone all keep running in the background. Only the tray's
+  // Quit item actually exits. This is what lets you close the panel mid-call.
+  mainWindow.on('close', (e) => {
+    if (!reallyQuitting) {
+      e.preventDefault();
+      mainWindow?.hide();
+      log('window hidden - still running in the tray. Right-click the tray icon to quit.');
+    }
+  });
 
   // External links open in the real browser, never inside the app.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -173,9 +192,85 @@ function createCaptureWindow(): void {
   void captureWindow.loadFile(join(import.meta.dirname, '../renderer/capture/index.html'));
 }
 
+/**
+ * System tray. The app runs in the background from here - the icon stays put
+ * when the window is closed, and its menu is the only way to actually quit.
+ */
+function createTray(): void {
+  // A tiny generated icon, so no asset file is needed. A filled dot reads fine
+  // at tray size and avoids shipping a .ico that must be found at runtime.
+  const size = 16;
+  const buf = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = x - 7.5;
+      const dy = y - 7.5;
+      const inside = dx * dx + dy * dy <= 42;
+      const i = (y * size + x) * 4;
+      buf[i] = 0x4a;
+      buf[i + 1] = 0x8b;
+      buf[i + 2] = 0xff;
+      buf[i + 3] = inside ? 0xff : 0x00;
+    }
+  }
+  const icon = nativeImage.createFromBuffer(buf, { width: size, height: size });
+  tray = new Tray(icon);
+  tray.setToolTip('Interview Copilot');
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'Show window',
+      click: () => {
+        if (!mainWindow) createMainWindow();
+        else {
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      },
+    },
+    {
+      label: 'Stop session',
+      click: () => {
+        captureWindow?.webContents.send('capture:stop');
+        sessionObj?.stop();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit',
+      click: () => {
+        reallyQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+  tray.on('double-click', () => {
+    if (!mainWindow) createMainWindow();
+    else mainWindow.show();
+  });
+}
+
 app.whenReady().then(async () => {
   secrets = new SecretStore();
   pairing = new PairingStore();
+
+  // One-time import of keys from a plaintext file the user controls, so keys
+  // can be pasted once into a file instead of re-typed each session. Anything
+  // found is moved into DPAPI-encrypted storage; the file is then ignored.
+  const keysFile = join(app.getPath('userData'), 'keys.json');
+  secrets.importFromFile(
+    keysFile,
+    (p) => {
+      try {
+        return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
+      } catch {
+        log(`keys.json present but could not be parsed - check it is valid JSON`);
+        return null;
+      }
+    },
+    (msg) => log(msg),
+  );
+  log(`keys can also be dropped in ${keysFile} (JSON: anthropic / groq / openai)`);
 
   // Remember paired devices across restarts. Holding sessions only in memory
   // meant every restart silently invalidated every phone and forced a fresh QR
@@ -274,6 +369,7 @@ app.whenReady().then(async () => {
 
   createMainWindow();
   createCaptureWindow();
+  createTray();
 
   try {
     server = await startServer({
@@ -355,6 +451,10 @@ ipcMain.handle('hotkey:set', (_e, accel: string) => {
   secrets?.setPreferredHotkey(accel);
   registerHotkey(accel);
 });
+ipcMain.handle('session:answerPref', (_e, pref: AnswerPreference) => {
+  sessionObj?.setAnswerPreference(pref);
+  pushStatus();
+});
 ipcMain.handle('pair:forget', () => {
   pairing?.revokeAll();
   for (const d of hub?.deviceList ?? []) hub?.kick(d.id);
@@ -395,13 +495,18 @@ ipcMain.handle('keys:test', async () => {
 
 // -----------------------------------------------------------------------------
 
+app.on('before-quit', () => (reallyQuitting = true));
+
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   sessionObj?.stop();
   hub?.close();
   void server?.close();
+  tray?.destroy();
 });
 
+// Do NOT quit when the window closes - the app lives in the tray and keeps the
+// server and session running. Only the tray Quit item exits.
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin') return;
 });

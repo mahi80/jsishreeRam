@@ -29,6 +29,16 @@
           <label class="check"><input type="checkbox" id="practice"> Practice mode <span class="muted">&mdash; let my own voice trigger answers</span></label>
           <p class="hint">Off, only the other person's audio triggers an answer. On, so does yours &mdash; needed when rehearsing alone, otherwise the app transcribes you and then appears to do nothing.</p>
           <label class="check"><input type="checkbox" id="disclosed"> I have told the other participants this session is being recorded</label>
+          <div class="targetrow">
+            <label for="answerPref">Answer speed</label>
+            <select id="answerPref">
+              <option value="fastest">Fastest — Groq / gpt-4o-mini (~0.5s)</option>
+              <option value="balanced">Balanced — gpt-4o-mini (~1s)</option>
+              <option value="best" selected>Best — Claude Opus 5 (~3–4s)</option>
+            </select>
+            <span></span>
+          </div>
+          <p class="hint">Fastest uses Groq for spoken questions and OpenAI for screenshots — both far quicker than Opus 5, at some quality cost on hard system-design answers. Needs a Groq key (you have one) and an OpenAI key for screenshots.</p>
           <div class="actions">
             <button id="startBtn" class="primary">Start session</button>
             <button id="stopBtn" disabled>Stop</button>
@@ -101,7 +111,9 @@
         <h2>API keys</h2>
         <p class="hint">Stored with Windows DPAPI. They stay in the main process &mdash; never sent to the phone, never written in plain text, never in the repo.</p>
         <div class="keyrow"><label>Anthropic <span class="muted">answers + vision</span></label><input type="password" id="keyAnthropic" placeholder="sk-ant-..."><button data-key="anthropic">Save</button><span class="badge" id="stAnthropic">—</span></div>
-        <div class="keyrow"><label>Groq <span class="muted">speech-to-text</span></label><input type="password" id="keyGroq" placeholder="gsk_..."><button data-key="groq">Save</button><span class="badge" id="stGroq">—</span></div>
+        <div class="keyrow"><label>Groq <span class="muted">speech-to-text + fast answers</span></label><input type="password" id="keyGroq" placeholder="gsk_..."><button data-key="groq">Save</button><span class="badge" id="stGroq">—</span></div>
+        <div class="keyrow"><label>OpenAI <span class="muted">fast vision answers</span></label><input type="password" id="keyOpenai" placeholder="sk-..."><button data-key="openai">Save</button><span class="badge" id="stOpenai">—</span></div>
+        <p class="hint">Or drop all keys once into <code>%APPDATA%\interview-copilot\keys.json</code> &mdash; e.g. <code>{ "anthropic": "…", "groq": "…", "openai": "…" }</code>. They import into secure storage on the next launch and you can then delete the file.</p>
         <div class="actions"><button id="testKeys" class="primary">Check keys and models</button></div>
         <pre id="preflightOut" class="out"></pre>
       </div>

@@ -28,6 +28,11 @@ import {
 export interface AnswerRequest {
   apiKey: string;
   tier: Tier;
+  /**
+   * Explicit Claude model. When set, overrides the tier-derived choice - used
+   * when the answer-preference router has already picked a specific model.
+   */
+  modelKey?: ChatModelKey;
   /** Labelled rolling transcript. */
   context: string;
   question: string;
@@ -74,7 +79,7 @@ export async function generateAnswer(
   handlers: AnswerHandlers = {},
 ): Promise<AnswerResult> {
   const withImage = !!req.image;
-  const modelKey = modelKeyForTier(req.tier, withImage);
+  const modelKey = req.modelKey ?? modelKeyForTier(req.tier, withImage);
   const model = CHAT_MODELS[modelKey];
 
   if (withImage && !model.acceptsImages) {

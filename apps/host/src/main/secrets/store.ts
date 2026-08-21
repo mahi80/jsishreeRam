@@ -43,6 +43,43 @@ export class SecretStore {
 
   constructor(private readonly file = join(app.getPath('userData'), 'secrets.enc')) {}
 
+  /**
+   * One-time import from a plaintext config file so keys can be pasted ONCE
+   * into a file the user controls, rather than re-typed into the UI. Any key
+   * found is copied into DPAPI-encrypted storage and the plaintext file is
+   * then IGNORED on future runs (the encrypted copy wins). We do not delete
+   * the file - that is the user's to manage - but we warn, because a plaintext
+   * key on disk is exactly what the secure store exists to avoid.
+   *
+   * The file lives next to the app data so it is easy to find:
+   *   %APPDATA%\interview-copilot\keys.json   e.g. { "anthropic": "...", "groq": "...", "openai": "..." }
+   */
+  importFromFile(
+    path: string,
+    readJson: (p: string) => Partial<Record<ProviderId, string>> | null,
+    warn: (msg: string) => void,
+  ): number {
+    this.load();
+    const parsed = readJson(path);
+    if (!parsed) return 0;
+    let imported = 0;
+    for (const [provider, value] of Object.entries(parsed) as [ProviderId, string][]) {
+      // Only import a key we do not already hold - the encrypted store is the
+      // source of truth once populated, so a stale file cannot clobber it.
+      if (value && value.trim() && !this.cache.keys[provider]) {
+        this.set(provider, value);
+        imported++;
+      }
+    }
+    if (imported > 0) {
+      warn(
+        `imported ${imported} key(s) from ${path} into encrypted storage. ` +
+          'You can now delete that plaintext file - the keys are saved securely.',
+      );
+    }
+    return imported;
+  }
+
   private assertAvailable(): void {
     if (!safeStorage.isEncryptionAvailable()) {
       throw new Error(

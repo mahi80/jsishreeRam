@@ -21,7 +21,7 @@
  * Verified against provider docs on 2026-08-20.
  */
 
-export type ProviderId = 'anthropic' | 'groq' | 'gemini';
+export type ProviderId = 'anthropic' | 'groq' | 'gemini' | 'openai';
 
 export interface ChatModel {
   provider: ProviderId;
@@ -84,9 +84,22 @@ export const CHAT_MODELS = {
     optional: false,
   },
   /**
-   * Overflow only. Groq's free tier is 8K TPM, which one long transcript can
-   * exhaust in a single request - so this is a pressure valve, not a default.
+   * FASTEST answer path for spoken (text) questions. Groq is the lowest-latency
+   * inference platform in the market - first token in ~0.3-0.5s, where Opus 5
+   * takes ~3-4s. Text only: Groq's sole vision model is preview/not-for-prod, so
+   * a turn carrying a screenshot routes elsewhere (see chooseAnswerModel).
    */
+  'groq-fast': {
+    provider: 'groq',
+    id: 'openai/gpt-oss-120b',
+    inputPer1M: 0.15,
+    outputPer1M: 0.6,
+    contextTokens: 131_072,
+    acceptsImages: false,
+    optional: false,
+    notes: '~500 T/s, sub-second first token. Text only - never route a frame here.',
+  },
+  /** Smaller Groq model, kept as the rate-limit overflow for the fast path. */
   'groq-overflow': {
     provider: 'groq',
     id: 'openai/gpt-oss-20b',
@@ -96,6 +109,31 @@ export const CHAT_MODELS = {
     acceptsImages: false,
     optional: false,
     notes: '1000 T/s. Text only - never route a frame here.',
+  },
+  /**
+   * OpenAI fast + vision. Faster than Opus 5, and unlike Groq it reads images,
+   * so it is the fast path for SCREENSHOTS. Optional - the app runs without an
+   * OpenAI key, this just unlocks a faster vision answer when one is present.
+   */
+  'openai-fast': {
+    provider: 'openai',
+    id: 'gpt-4o-mini',
+    inputPer1M: 0.15,
+    outputPer1M: 0.6,
+    contextTokens: 128_000,
+    acceptsImages: true,
+    optional: true,
+    notes: 'OpenAI-compatible chat/completions. Fast, cheap, reads images.',
+  },
+  /** OpenAI higher-quality vision, still faster than Opus 5. */
+  'openai-quality': {
+    provider: 'openai',
+    id: 'gpt-4o',
+    inputPer1M: 2.5,
+    outputPer1M: 10.0,
+    contextTokens: 128_000,
+    acceptsImages: true,
+    optional: true,
   },
   /**
    * Optional. Kept configurable because Gemini is the only one of the three
@@ -132,8 +170,8 @@ export const ASR_MODELS = {
 export type AsrModelKey = keyof typeof ASR_MODELS;
 
 /**
- * Routing policy. Vision forces Anthropic because Groq's only vision model is
- * flagged preview / not-for-production and Gemini is optional.
+ * Routing policy. Vision forces a vision-capable model because Groq's only
+ * vision model is flagged preview / not-for-production.
  */
 export const ROUTING = {
   answerDefault: 'claude-primary',
@@ -142,6 +180,69 @@ export const ROUTING = {
   answerOverflow: 'groq-overflow',
   asr: 'groq-asr',
 } as const;
+
+/**
+ * Speed-vs-quality preference the operator picks. Each maps to a text model
+ * and a vision model, because a screenshot needs vision and the fastest text
+ * models cannot see. The vision model may be unavailable (no key), in which
+ * case chooseAnswerModel falls back.
+ */
+export type AnswerPreference = 'fastest' | 'balanced' | 'best';
+
+interface PrefModels {
+  text: ChatModelKey;
+  vision: ChatModelKey;
+  label: string;
+}
+
+const PREFERENCE_MODELS: Record<AnswerPreference, PrefModels> = {
+  // Groq for text (sub-second), OpenAI for screenshots (fast + vision).
+  fastest: { text: 'groq-fast', vision: 'openai-fast', label: 'Fastest — Groq / gpt-4o-mini' },
+  // OpenAI everywhere: fast, one provider, reads images.
+  balanced: { text: 'openai-fast', vision: 'openai-fast', label: 'Balanced — gpt-4o-mini' },
+  // Claude Opus 5: best answers, ~3-4s to first token.
+  best: { text: 'claude-primary', vision: 'claude-primary', label: 'Best — Claude Opus 5' },
+};
+
+/**
+ * Pick the answer model for a turn, given the operator's preference, whether a
+ * screenshot is attached, and which providers actually have a key configured.
+ *
+ * The fallback ladder matters: choosing "fastest" with no OpenAI key must still
+ * answer a screenshot, so vision degrades to Claude rather than failing. And a
+ * text model that cannot see must never be handed a frame.
+ */
+export function chooseAnswerModel(
+  pref: AnswerPreference,
+  needsVision: boolean,
+  hasKey: (p: ProviderId) => boolean,
+): ChatModelKey {
+  const chosen = PREFERENCE_MODELS[pref];
+  const want = needsVision ? chosen.vision : chosen.text;
+  const model = CHAT_MODELS[want];
+
+  const usable = (key: ChatModelKey): boolean => {
+    const m = CHAT_MODELS[key];
+    if (needsVision && !m.acceptsImages) return false;
+    return hasKey(m.provider);
+  };
+
+  if (usable(want)) return want;
+
+  // Fallback order, most-preferred-first, honouring the vision requirement.
+  const ladder: ChatModelKey[] = needsVision
+    ? ['openai-fast', 'claude-fast', 'claude-primary', 'openai-quality']
+    : ['groq-fast', 'openai-fast', 'claude-fast', 'claude-primary'];
+  for (const key of ladder) if (usable(key)) return key;
+
+  // Nothing usable for the requirement - return the original so the caller
+  // surfaces a clear "no key" error rather than silently picking wrong.
+  return model.acceptsImages || !needsVision ? want : 'claude-primary';
+}
+
+export function preferenceLabel(pref: AnswerPreference): string {
+  return PREFERENCE_MODELS[pref].label;
+}
 
 /** Live turns run at low effort; depth is not worth the seconds here. */
 export const LIVE_EFFORT = 'low' as const;
@@ -163,6 +264,12 @@ export const ENDPOINTS = {
     base: 'https://generativelanguage.googleapis.com/v1beta',
     models: 'https://generativelanguage.googleapis.com/v1beta/models',
   },
+  openai: {
+    base: 'https://api.openai.com/v1',
+    models: 'https://api.openai.com/v1/models',
+    // Identical shape to Groq - both speak the OpenAI chat/completions dialect.
+    chat: 'https://api.openai.com/v1/chat/completions',
+  },
 } as const;
 
 export const ENV_KEYS = {
@@ -173,6 +280,7 @@ export const ENV_KEYS = {
    * a real footgun if gcloud tooling is installed. Always pass apiKey explicitly.
    */
   gemini: 'GEMINI_API_KEY',
+  openai: 'OPENAI_API_KEY',
 } as const satisfies Record<ProviderId, string>;
 
 /**

@@ -39,6 +39,7 @@ interface Status {
     };
   } | null;
   keys: { provider: string; present: boolean; last4: string | null }[];
+  answerPref: string;
   hotkey: { accelerator: string; registered: boolean; choices: string[] };
 }
 
@@ -73,6 +74,9 @@ $('saveProfile').addEventListener('click', () =>
 );
 $('practice').addEventListener('change', (e) =>
   window.ic.setPractice((e.target as HTMLInputElement).checked),
+);
+$('answerPref').addEventListener('change', (e) =>
+  window.ic.setAnswerPref((e.target as HTMLSelectElement).value),
 );
 
 async function refreshTargets(): Promise<void> {
@@ -165,6 +169,9 @@ window.ic.onStatus((raw) => {
       .join('');
   }
   if (document.activeElement !== hkSel) hkSel.value = s.hotkey.accelerator;
+
+  const prefSel = $('answerPref') as HTMLSelectElement;
+  if (document.activeElement !== prefSel) prefSel.value = s.answerPref;
 
   const running = !!s.session?.running;
   ($('startBtn') as HTMLButtonElement).disabled = running;

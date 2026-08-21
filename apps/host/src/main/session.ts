@@ -10,10 +10,19 @@ import {
   type Chunk,
   type Tier,
 } from '@ic/core';
-import { buildAsrPrompt } from '@ic/core';
+import {
+  buildAsrPrompt,
+  correctTranscript,
+  chooseAnswerModel,
+  modelKeyForTier,
+  CHAT_MODELS,
+  type AnswerPreference,
+  type ChatModelKey,
+  type ProviderId,
+} from '@ic/core';
 import { transcribe, looksHallucinated, AsrError } from './llm/asr.ts';
 import { generateAnswer, AnswerError } from './llm/answer.ts';
-import { correctTranscript } from '@ic/core';
+import { generateAnswerOpenAiCompat, OpenAiChatError } from './llm/openai-chat.ts';
 import type { Hub } from './net/hub.ts';
 import type { SecretStore } from './secrets/store.ts';
 import { normalizeFrame, type CapturedFrame } from './capture/screen.ts';
@@ -91,6 +100,8 @@ export class Session {
    * then does nothing, which is exactly how this surfaced in testing.
    */
   private practiceMode = false;
+  /** Speed-vs-quality for answers. 'best' keeps the Claude opus/haiku breaker. */
+  private answerPreference: AnswerPreference = 'best';
   /** desktopCapturer id, or null for "whichever screen the cursor is on". */
   private captureTargetId: string | null = null;
   private captureTargetName = 'Active screen';
@@ -206,6 +217,20 @@ export class Session {
     this.practiceMode = on;
     this.applyGate();
     this.log(`practice mode ${on ? 'ON - your own voice will trigger answers' : 'off'}`);
+  }
+
+  setAnswerPreference(pref: AnswerPreference): void {
+    this.answerPreference = pref;
+    this.log(`answer speed: ${pref}`);
+  }
+
+  get preference(): AnswerPreference {
+    return this.answerPreference;
+  }
+
+  /** Does the operator have a usable key for this provider? Drives fallback. */
+  private hasKey(p: ProviderId): boolean {
+    return !!this.secrets.get(p);
   }
 
   private applyGate(): void {
@@ -483,13 +508,26 @@ export class Session {
     triggeredBy: 'turn_gate' | 'manual' | 'frame',
     frame?: CapturedFrame,
   ): Promise<void> {
-    const apiKey = this.secrets.get('anthropic');
+    const now = Date.now();
+    const needsVision = !!frame;
+
+    // Pick the model. 'best' keeps the Claude opus<->haiku latency breaker;
+    // 'fastest'/'balanced' route to Groq (text) or OpenAI (vision), falling
+    // back through the ladder to whatever the operator actually has a key for.
+    const useBreaker = this.answerPreference === 'best';
+    const tier = this.tierPolicy.next(now);
+    const modelKey: ChatModelKey = useBreaker
+      ? modelKeyForTier(tier, needsVision)
+      : chooseAnswerModel(this.answerPreference, needsVision, (p) => this.hasKey(p));
+    const provider = CHAT_MODELS[modelKey].provider;
+
+    const apiKey = this.secrets.get(provider);
     if (!apiKey) {
-      this.log('answer skipped: no Anthropic API key configured');
+      const msg = `no ${provider} API key configured for the chosen model`;
+      this.log(`answer skipped: ${msg}`);
+      this.hub.broadcast({ t: 'answer.end', answerId: 'none', reason: 'error', detail: msg });
       return;
     }
-
-    const now = Date.now();
     // Screenshot and manual answers are EXPLICIT user actions and take longer
     // (a vision turn is ~4s to first token). Two failure modes were killing them:
     //   1. An automatic turn-gate answer fired mid-flight and aborted the
@@ -516,6 +554,7 @@ export class Session {
     this.inFlightStartedAt = now;
 
     const answerId = randomUUID();
+    const state = this.tierPolicy.state;
     if (frame) {
       // Tell the phone the model is reading the screenshot, so the ~4s vision
       // latency reads as progress rather than a dead button.
@@ -523,57 +562,74 @@ export class Session {
         t: 'answer.start',
         answerId,
         question,
-        provider: 'anthropic',
+        provider,
         model: 'reading screenshot',
         triggeredBy,
-        tier: this.tierPolicy.state.tier,
-        degraded: this.tierPolicy.state.degraded,
+        tier: state.tier,
+        degraded: state.degraded,
       });
     }
-    const tier = this.tierPolicy.next(now);
-    const state = this.tierPolicy.state;
+
+    // Shared streaming handlers - identical for both providers.
+    const onStart = (model: string) =>
+      this.hub.broadcast({
+        t: 'answer.start',
+        answerId,
+        question,
+        provider,
+        model,
+        triggeredBy,
+        tier,
+        degraded: state.degraded,
+      });
+    const onFirstToken = (ttft: number) => {
+      this.lastTtftMs = ttft;
+    };
+    const onDelta = (section: string, text: string) =>
+      this.hub.broadcast({ t: 'answer.delta', answerId, section: section as 'quick', text });
 
     try {
-      const result = await generateAnswer(
-        {
-          apiKey,
-          tier,
-          context: this.transcript.contextFor(90_000),
-          question,
-          image: frame ? { data: frame.data, mime: frame.mime } : undefined,
-          profile: this.profile,
-          signal: ac.signal,
-        },
-        {
-          onStart: ({ model }) => {
-            this.hub.broadcast({
-              t: 'answer.start',
-              answerId,
-              question,
-              provider: 'anthropic',
-              model,
-              triggeredBy,
-              tier,
-              degraded: state.degraded,
-            });
-          },
-          onFirstToken: (ttft) => {
-            this.lastTtftMs = ttft;
-          },
-          onDelta: (d) => {
-            // Section markers are re-emitted so the phone can route text
-            // without re-parsing; the payload itself is already stripped.
-            this.hub.broadcast({
-              t: 'answer.delta',
-              answerId,
-              section: d.section,
-              text: d.text,
-            });
-          },
-        },
-      );
+      // Route by provider. Groq and OpenAI share the OpenAI-compatible client;
+      // Anthropic has its own SDK path with the vision + thinking handling.
+      const result =
+        provider === 'anthropic'
+          ? await generateAnswer(
+              {
+                apiKey,
+                tier,
+                modelKey,
+                context: this.transcript.contextFor(90_000),
+                question,
+                image: frame ? { data: frame.data, mime: frame.mime } : undefined,
+                profile: this.profile,
+                signal: ac.signal,
+              },
+              {
+                onStart: ({ model }) => onStart(model),
+                onFirstToken,
+                onDelta: (d) => onDelta(d.section, d.text),
+              },
+            )
+          : await generateAnswerOpenAiCompat(
+              {
+                apiKey,
+                modelKey,
+                context: this.transcript.contextFor(90_000),
+                question,
+                image: frame ? { data: frame.data, mime: frame.mime } : undefined,
+                profile: this.profile,
+                signal: ac.signal,
+              },
+              {
+                onStart: ({ model }) => onStart(model),
+                onFirstToken,
+                onDelta: (d) => onDelta(d.section, d.text),
+              },
+            );
 
-      this.tierPolicy.record(result.ttftMs, tier, Date.now());
+      // The latency breaker only governs the Claude 'best' path; a fixed
+      // fast model has nowhere to downgrade to.
+      if (useBreaker) this.tierPolicy.record(result.ttftMs, tier, Date.now());
       this.ledger.llmRequests++;
       this.ledger.llmUsd += result.costUsd;
 
@@ -590,21 +646,23 @@ export class Session {
         },
       });
       this.log(
-        `answered via ${result.model} (${tier}) ttft=${result.ttftMs}ms cost=$${result.costUsd.toFixed(4)}`,
+        `answered via ${result.model} ttft=${result.ttftMs}ms cost=$${result.costUsd.toFixed(4)}`,
       );
     } catch (e) {
       if (ac.signal.aborted) {
         this.hub.broadcast({ t: 'answer.end', answerId, reason: 'superseded' });
         return;
       }
-      const err = e instanceof AnswerError ? e : new AnswerError(String(e), 0, false);
+      // Both provider clients raise an error with .status and .message.
+      const status = e instanceof AnswerError || e instanceof OpenAiChatError ? e.status : 0;
+      const message = e instanceof Error ? e.message : String(e);
       this.hub.broadcast({
         t: 'answer.end',
         answerId,
-        reason: err.status === 429 ? 'rate_limited' : 'error',
-        detail: err.message.slice(0, 200),
+        reason: status === 429 ? 'rate_limited' : 'error',
+        detail: message.slice(0, 200),
       });
-      this.log(`answer failed: ${err.status} ${err.message}`);
+      this.log(`answer failed (${provider} ${status}): ${message}`);
     } finally {
       if (this.inFlight === ac) {
         this.inFlight = null;

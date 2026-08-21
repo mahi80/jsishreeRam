@@ -84,10 +84,22 @@ async function listGeminiModels(key: string): Promise<string[]> {
   );
 }
 
+async function listOpenAiModels(key: string): Promise<string[]> {
+  // Same wire shape as Groq - OpenAI's own /models endpoint.
+  const res = await fetch(ENDPOINTS.openai.models, {
+    headers: { authorization: `Bearer ${key}` },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+  const body = (await res.json()) as { data?: { id?: string }[] };
+  return (body.data ?? []).flatMap((m) => (m.id ? [m.id] : []));
+}
+
 const LISTERS: Record<ProviderId, (key: string) => Promise<string[]>> = {
   anthropic: listAnthropicModels,
   groq: listGroqModels,
   gemini: listGeminiModels,
+  openai: listOpenAiModels,
 };
 
 async function probe(provider: ProviderId, key: string | undefined): Promise<ProviderProbe> {
