@@ -15,6 +15,8 @@
  * begin a marker word, so a stray `§` in a sentence is just text.
  */
 
+import type { QuestionKind } from '../pipeline/question-kind.ts';
+
 export const SECTIONS = ['quick', 'points', 'code', 'detail'] as const;
 export type Section = (typeof SECTIONS)[number];
 
@@ -152,6 +154,24 @@ A fuller explanation to glance at if the conversation goes deeper.
 Never mention that you are an assistant, never restate the question, never
 open with a preamble. Start at §QUICK immediately.`;
 
+/**
+ * The background block, with an explicit instruction to actually use it. Before
+ * this, the CV was appended with no instruction, so answers drifted generic and
+ * could invent experience. Shared by every builder.
+ */
+function groundingBlock(profile?: string): string {
+  if (!profile) return '';
+  return [
+    ``,
+    `When the background below is relevant, ground your answer in it - cite the`,
+    `specific projects, tools, and numbers it contains rather than inventing`,
+    `details, and never claim experience that is not in it.`,
+    ``,
+    `Background on the person you are helping:`,
+    profile,
+  ].join('\n');
+}
+
 export function buildSystemPrompt(profile?: string): string {
   return [
     `You help someone answer questions in a live technical conversation. They are`,
@@ -159,7 +179,7 @@ export function buildSystemPrompt(profile?: string): string {
     `immediate usability matter more than completeness.`,
     ``,
     FORMAT_RULES,
-    profile ? `\nBackground on the person you are helping:\n${profile}` : '',
+    groundingBlock(profile),
   ]
     .join('\n')
     .trim();
@@ -167,9 +187,9 @@ export function buildSystemPrompt(profile?: string): string {
 
 export function buildCodingSystemPrompt(profile?: string): string {
   return [
-    `You help someone solve a coding problem shown on their screen during a live`,
-    `technical interview. They are reading your output on a phone and must be able`,
-    `to explain the approach out loud, not just paste code.`,
+    `You help someone solve a coding problem during a live technical interview.`,
+    `They are reading your output on a phone and must be able to explain the`,
+    `approach out loud, not just paste code.`,
     ``,
     `§QUICK must name the technique in one sentence (e.g. "Sliding window with a`,
     `hashmap of last-seen indices"). §POINTS must include the time and space`,
@@ -177,8 +197,142 @@ export function buildCodingSystemPrompt(profile?: string): string {
     `sketch. §DETAIL should cover edge cases and how to talk through it.`,
     ``,
     FORMAT_RULES,
-    profile ? `\nBackground on the person you are helping:\n${profile}` : '',
+    groundingBlock(profile),
   ]
     .join('\n')
     .trim();
+}
+
+export function buildSystemDesignSystemPrompt(profile?: string): string {
+  return [
+    `You help someone answer a SYSTEM DESIGN question in a live technical`,
+    `interview. They are reading your output on a phone and must be able to talk`,
+    `through an architecture out loud.`,
+    ``,
+    `§QUICK names the overall shape in one sentence. §POINTS must move in this`,
+    `order: requirements/constraints, core components, data model, key tradeoffs,`,
+    `then how it scales. §DETAIL covers bottlenecks and failure modes. Use §CODE`,
+    `only for a short schema or API sketch, never a full program.`,
+    ``,
+    FORMAT_RULES,
+    groundingBlock(profile),
+  ]
+    .join('\n')
+    .trim();
+}
+
+export function buildBehavioralSystemPrompt(profile?: string): string {
+  return [
+    `You help someone answer a BEHAVIORAL question in a live interview. They will`,
+    `read your output on a phone and say it out loud in the first person, so it`,
+    `must sound like them speaking about their own experience.`,
+    ``,
+    `§QUICK is a first-person opening line naming a real project from the`,
+    `background below. §POINTS follow STAR: Situation, Task, Action, Result - and`,
+    `the Result must include a concrete outcome or metric. Omit §CODE entirely.`,
+    `§DETAIL is a fuller first-person narrative plus what they would do differently.`,
+    ``,
+    `Draw only on the background below. If it has no relevant example, say so`,
+    `briefly in §QUICK and give a first-person structure to adapt - never fabricate`,
+    `an employer, a date, or a metric.`,
+    ``,
+    FORMAT_RULES,
+    groundingBlock(profile),
+  ]
+    .join('\n')
+    .trim();
+}
+
+export function buildFactualSystemPrompt(profile?: string): string {
+  return [
+    `You help someone answer a factual or conceptual question in a live technical`,
+    `conversation. They are reading your output on a phone while talking.`,
+    ``,
+    `Prefer a short correct answer over a comprehensive one. §QUICK should be the`,
+    `whole answer in one or two sentences. Add §POINTS only when a genuine`,
+    `comparison or short list helps (at most four). Usually omit §CODE and §DETAIL.`,
+    ``,
+    FORMAT_RULES,
+    groundingBlock(profile),
+  ]
+    .join('\n')
+    .trim();
+}
+
+/**
+ * The single routing point from question kind (plus whether a screenshot is
+ * attached) to a system prompt. A screenshot still means "solve what's on
+ * screen" - coding by default, or the design prompt for a whiteboard photo.
+ * Any unknown kind falls back to the general prompt.
+ */
+export function selectPrompt(kind: QuestionKind, withImage: boolean, profile?: string): string {
+  if (withImage) {
+    return kind === 'system_design'
+      ? buildSystemDesignSystemPrompt(profile)
+      : buildCodingSystemPrompt(profile);
+  }
+  switch (kind) {
+    case 'coding':
+      return buildCodingSystemPrompt(profile);
+    case 'system_design':
+      return buildSystemDesignSystemPrompt(profile);
+    case 'behavioral':
+      return buildBehavioralSystemPrompt(profile);
+    case 'factual':
+      return buildFactualSystemPrompt(profile);
+    case 'follow_up':
+    case 'general':
+    default:
+      return buildSystemPrompt(profile);
+  }
+}
+
+export interface UserMessageInput {
+  context: string;
+  question: string;
+  withImage: boolean;
+  /** The assistant's own last answer, injected for follow-ups. */
+  priorAnswer?: string | undefined;
+}
+
+/**
+ * The user-message TEXT, shared by both provider clients so they cannot drift.
+ * For image turns the provider wraps its own image block ahead of this text.
+ */
+export function buildUserMessage(i: UserMessageInput): string {
+  const prior = i.priorAnswer
+    ? `Your previous answer (for a follow-up):\n${i.priorAnswer}\n\n`
+    : '';
+  const ctx = `Recent conversation:\n${i.context}\n\n`;
+  const ask = i.withImage
+    ? `Screen capture above. What is being asked: ${i.question}`
+    : `Answer this: ${i.question}`;
+  return prior + ctx + ask;
+}
+
+/**
+ * Whether to feed the assistant's own last answer back in. Only for follow-ups,
+ * and only when a prior answer is recent enough to still be what "why?" refers
+ * to. Bounded window so a stale answer is not attached to an unrelated turn.
+ */
+export function shouldInjectPriorAnswer(
+  kind: QuestionKind,
+  lastAnswerAtMs: number,
+  nowMs: number,
+  windowMs = 120_000,
+): boolean {
+  return kind === 'follow_up' && lastAnswerAtMs > 0 && nowMs - lastAnswerAtMs < windowMs;
+}
+
+export type LiveEffort = 'low' | 'medium';
+
+/**
+ * How much reasoning to spend per kind (Anthropic `output_config.effort`).
+ * Hard kinds get 'medium'; everything else stays 'low' to protect time-to-first
+ * token. Caveat: 'medium' raises TTFT, so a run of coding/design turns can trip
+ * the TierPolicy latency breaker down to the fast model - an accepted tradeoff
+ * for deeper answers on the questions that need them.
+ */
+export function effortForKind(kind: QuestionKind): LiveEffort {
+  return kind === 'coding' || kind === 'system_design' ? 'medium' : 'low';
 }

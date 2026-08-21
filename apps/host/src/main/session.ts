@@ -14,11 +14,14 @@ import {
   buildAsrPrompt,
   correctTranscript,
   chooseAnswerModel,
+  classifyKind,
   modelKeyForTier,
+  shouldInjectPriorAnswer,
   CHAT_MODELS,
   type AnswerPreference,
   type ChatModelKey,
   type ProviderId,
+  type QuestionKind,
 } from '@ic/core';
 import { transcribe, looksHallucinated, AsrError } from './llm/asr.ts';
 import { generateAnswer, AnswerError } from './llm/answer.ts';
@@ -129,6 +132,14 @@ export class Session {
   private lastFramePreview: string | null = null;
   private lastFrameInfo: string | null = null;
   private asrPrompt = buildAsrPrompt();
+
+  /**
+   * The §QUICK of the assistant's own last answer, fed back on a follow-up
+   * ("why did you pick that?") so the model can see what IT recommended rather
+   * than only what was spoken. Bounded to §QUICK to keep the prompt small.
+   */
+  private lastAnswerQuick: string | null = null;
+  private lastAnswerAtMs = 0;
 
   private inFlight: AbortController | null = null;
   /** True while a screenshot or manual answer is running - protects it from
@@ -339,7 +350,7 @@ export class Session {
       for (const chunk of ch.chunker.tick(now)) void this.onChunk(source, ch, chunk);
     }
     const due = this.gate.tick(now);
-    if (due) void this.answer(due.decision.question, 'turn_gate');
+    if (due) void this.answer(due.decision.question, 'turn_gate', undefined, due.decision.kind);
   }
 
   private async onChunk(source: AudioSource, ch: ChannelState, chunk: Chunk): Promise<void> {
@@ -459,7 +470,7 @@ export class Session {
       });
       return;
     }
-    void this.answer(q, 'manual');
+    void this.answer(q, 'manual', undefined, classifyKind(q).kind);
   }
 
   /**
@@ -516,7 +527,7 @@ export class Session {
         return;
       }
 
-      await this.answer('Solve the problem shown on screen.', 'frame', frame);
+      await this.answer('Solve the problem shown on screen.', 'frame', frame, 'coding');
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       this.log(`screen capture failed: ${msg}`);
@@ -533,7 +544,7 @@ export class Session {
   async answerFromImage(data: Buffer): Promise<void> {
     try {
       const frame = normalizeFrame(data);
-      await this.answer('Solve the problem shown in this photo.', 'frame', frame);
+      await this.answer('Solve the problem shown in this photo.', 'frame', frame, 'coding');
     } catch (e) {
       this.log(`image handling failed: ${String(e)}`);
     }
@@ -543,6 +554,7 @@ export class Session {
     question: string,
     triggeredBy: 'turn_gate' | 'manual' | 'frame',
     frame?: CapturedFrame,
+    kind: QuestionKind = 'general',
   ): Promise<void> {
     // Single license choke point: no answer is produced by any path - IPC,
     // hotkey, phone answer.request, or a phone camera frame - without this.
@@ -552,6 +564,11 @@ export class Session {
     }
     const now = Date.now();
     const needsVision = !!frame;
+
+    // Feed our own last answer back only for a recent follow-up ("why that?").
+    const priorAnswer = shouldInjectPriorAnswer(kind, this.lastAnswerAtMs, now)
+      ? this.lastAnswerQuick ?? undefined
+      : undefined;
 
     // Pick the model. 'best' keeps the Claude opus<->haiku latency breaker;
     // 'fastest'/'balanced' route to Groq (text) or OpenAI (vision), falling
@@ -613,6 +630,7 @@ export class Session {
         provider,
         model: 'reading screenshot',
         triggeredBy,
+        kind,
         tier: state.tier,
         degraded: state.degraded,
         preview: thumbnailDataUrl(frame.data),
@@ -628,14 +646,19 @@ export class Session {
         provider,
         model,
         triggeredBy,
+        kind,
         tier,
         degraded: state.degraded,
       });
     const onFirstToken = (ttft: number) => {
       this.lastTtftMs = ttft;
     };
-    const onDelta = (section: string, text: string) =>
+    // Accumulate just the §QUICK so a later follow-up can be given what we said.
+    let quickBuf = '';
+    const onDelta = (section: string, text: string) => {
+      if (section === 'quick') quickBuf += text;
       this.hub.broadcast({ t: 'answer.delta', answerId, section: section as 'quick', text });
+    };
 
     try {
       // Route by provider. Groq and OpenAI share the OpenAI-compatible client;
@@ -651,6 +674,8 @@ export class Session {
                 question,
                 image: frame ? { data: frame.data, mime: frame.mime } : undefined,
                 profile: this.profile,
+                kind,
+                priorAnswer,
                 signal: ac.signal,
               },
               {
@@ -667,6 +692,8 @@ export class Session {
                 question,
                 image: frame ? { data: frame.data, mime: frame.mime } : undefined,
                 profile: this.profile,
+                kind,
+                priorAnswer,
                 signal: ac.signal,
               },
               {
@@ -697,6 +724,13 @@ export class Session {
       this.log(
         `answered via ${result.model} ttft=${result.ttftMs}ms cost=$${result.costUsd.toFixed(4)}`,
       );
+
+      // Remember our own §QUICK so a follow-up ("why that?") can be answered
+      // against what we recommended, not just what was spoken.
+      if (!result.refused && quickBuf.trim()) {
+        this.lastAnswerQuick = quickBuf.trim();
+        this.lastAnswerAtMs = Date.now();
+      }
     } catch (e) {
       if (ac.signal.aborted) {
         this.hub.broadcast({ t: 'answer.end', answerId, reason: 'superseded' });

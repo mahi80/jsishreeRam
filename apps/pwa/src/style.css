@@ -106,6 +106,17 @@ button { cursor: pointer; }
 /* copilot answer */
 .msg.answer { background: transparent; padding: .3rem .1rem .5rem; margin: .2rem 0 .6rem; border-top: 1px solid var(--line); }
 .msg.answer .ansq { font-size: .82rem; color: var(--mut); margin-bottom: .4rem; }
+.msg.answer .anskind {
+  display: inline-block;
+  font-size: .68rem;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--mut);
+  border: 1px solid var(--line);
+  border-radius: .3rem;
+  padding: .05rem .35rem;
+  margin-bottom: .35rem;
+}
 .msg.answer .quick {
   font-size: 1.42rem;
   line-height: 1.34;

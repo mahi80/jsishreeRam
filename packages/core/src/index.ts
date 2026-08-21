@@ -8,4 +8,5 @@ export * from './audio/vad.ts';
 export * from './audio/segmenter.ts';
 export * from './pipeline/transcript.ts';
 export * from './pipeline/relevance.ts';
+export * from './pipeline/question-kind.ts';
 export * from './pipeline/turn.ts';

@@ -254,10 +254,20 @@ function bubble(kind: 'you' | 'shot', who: string, text: string, imgSrc?: string
   appendMsg(el);
 }
 
-function newAnswer(answerId: string, questionLabel?: string): AnswerView {
+/** Human labels for the question kind; 'general' is intentionally unlabelled. */
+const KIND_LABELS: Record<string, string> = {
+  coding: 'Coding',
+  system_design: 'System design',
+  behavioral: 'Behavioral',
+  factual: 'Factual',
+  follow_up: 'Follow-up',
+};
+
+function newAnswer(answerId: string, questionLabel?: string, kindLabel?: string): AnswerView {
   const root = document.createElement('div');
   root.className = 'msg answer';
   root.innerHTML =
+    (kindLabel ? `<div class="anskind">${escapeHtml(kindLabel)}</div>` : '') +
     (questionLabel ? `<div class="ansq">${escapeHtml(questionLabel)}</div>` : '') +
     `
     <div class="quick thinking">Thinking…</div>
@@ -344,7 +354,8 @@ function handle(msg: ServerMsg): void {
         header = q;
       }
 
-      current = newAnswer(msg.answerId, header);
+      const kindLabel = msg.kind ? KIND_LABELS[msg.kind] : undefined;
+      current = newAnswer(msg.answerId, header, kindLabel);
       if (msg.model === 'reading screenshot') current.quick.textContent = 'Reading the screen…';
       break;
     }

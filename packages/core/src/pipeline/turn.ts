@@ -1,5 +1,13 @@
 import type { AudioSource, TranscriptEntry } from './transcript.ts';
 import { assessRelevance, stripLeadingPleasantry, type RejectReason } from './relevance.ts';
+import {
+  QUESTION_LEAD,
+  IMPERATIVE_LEAD,
+  TASK_LEAD,
+  FILLER_ONLY,
+  classifyKind,
+  type QuestionKind,
+} from './question-kind.ts';
 
 /**
  * Decides when a finished transcript segment should actually cost an LLM call.
@@ -16,24 +24,9 @@ import { assessRelevance, stripLeadingPleasantry, type RejectReason } from './re
  * no speaker embeddings, just two sockets.
  */
 
-const QUESTION_LEAD =
-  /^\s*(what|how|why|when|where|which|who|whom|whose|can|could|would|will|should|shall|do|does|did|is|are|was|were|have|has|had|may|might)\b/i;
-
-const IMPERATIVE_LEAD =
-  /^\s*(tell me|explain|describe|walk me|walk us|give me|give us|talk me|talk us|show me|share|elaborate|expand on|dive into|go through|run me)\b/i;
-
-/**
- * System-design questions arrive as bare imperatives. "Design a RAG platform
- * for ten million documents" has no question mark and no question word, and
- * scored 1 against a threshold of 3 until this existed - the single most
- * important question type in an architecture interview, silently dropped.
- */
-const TASK_LEAD =
-  /^\s*(design|architect|build|implement|write|code|sketch|outline|model|draw|diagram|refactor|optimi[sz]e|debug|solve|scale)\b/i;
-
-/** Pure acknowledgement. Never a question no matter how it is punctuated. */
-const FILLER_ONLY =
-  /^\s*(mm+|hm+|uh+|um+|ah+|oh+|ok|okay|right|yeah|yep|yes|no|nope|sure|got it|i see|cool|nice|great|perfect|exactly|makes sense|thank you|thanks|alright|gotcha|fair enough)[\s.,!?]*$/i;
+// The question/imperative/task/filler lead regexes now live in
+// ./question-kind.ts so the fire-or-not scorer and the kind classifier share one
+// source of truth.
 
 export interface TurnGateOptions {
   /** Channels allowed to trigger an answer. Your own mic is excluded by default. */
@@ -52,6 +45,8 @@ export interface TurnDecision {
   reasons: string[];
   /** The question, with any leading greeting stripped. */
   question: string;
+  /** What kind of question this is, so the answer can be shaped to match. */
+  kind: QuestionKind;
   rejectedAs?: RejectReason;
 }
 
@@ -75,6 +70,7 @@ export function scoreQuestion(text: string): TurnDecision {
       score: -10,
       reasons: [`${relevance.reason}: "${relevance.matched ?? ''}"`],
       question: raw,
+      kind: 'general',
       ...(relevance.reason ? { rejectedAs: relevance.reason } : {}),
     };
   }
@@ -87,10 +83,7 @@ export function scoreQuestion(text: string): TurnDecision {
   let score = 0;
 
   if (FILLER_ONLY.test(t)) {
-    return { fire: false, score: -10, reasons: ['filler'], question: t };
-  }
-  if (words.length < 3) {
-    return { fire: false, score: -10, reasons: ['too short'], question: t };
+    return { fire: false, score: -10, reasons: ['filler'], question: t, kind: 'general' };
   }
 
   {
@@ -103,9 +96,24 @@ export function scoreQuestion(text: string): TurnDecision {
         score: -10,
         reasons: [`${inner.reason}: "${inner.matched ?? ''}"`],
         question: t,
+        kind: 'general',
         ...(inner.reason ? { rejectedAs: inner.reason } : {}),
       };
     }
+  }
+
+  const cls = classifyKind(t);
+
+  // A short follow-up ("why?", "what about at scale?") is a real question given
+  // the prior turn, but would die at the <3-word guard below. Let it fire at
+  // exactly the threshold - source gate, cooldown and debounce still apply, and
+  // the Session only injects the prior answer when one is recent.
+  if (cls.kind === 'follow_up') {
+    return { fire: false, score: 3, reasons: ['follow-up'], question: t, kind: 'follow_up' };
+  }
+
+  if (words.length < 3) {
+    return { fire: false, score: -10, reasons: ['too short'], question: t, kind: cls.kind };
   }
 
   if (/\?\s*$/.test(t)) {
@@ -133,7 +141,7 @@ export function scoreQuestion(text: string): TurnDecision {
     reasons.push('rambling');
   }
 
-  return { fire: false, score, reasons, question: t };
+  return { fire: false, score, reasons, question: t, kind: cls.kind };
 }
 
 export class TurnGate {
@@ -193,7 +201,13 @@ export class TurnGate {
     this.lastFiredAtMs = nowMs;
     return {
       entry,
-      decision: { fire: true, score: 99, reasons: ['manual'], question: entry.text.trim() },
+      decision: {
+        fire: true,
+        score: 99,
+        reasons: ['manual'],
+        question: entry.text.trim(),
+        kind: classifyKind(entry.text).kind,
+      },
       fireAtMs: nowMs,
     };
   }

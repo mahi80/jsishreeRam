@@ -44,6 +44,29 @@ describe('question scoring', () => {
   });
 });
 
+describe('question kind', () => {
+  it('tags the kind alongside the score', () => {
+    expect(scoreQuestion('Tell me about a time a project failed').kind).toBe('behavioral');
+    expect(scoreQuestion('Design a chat system for a million users').kind).toBe('system_design');
+    expect(scoreQuestion('Reverse a linked list in place').kind).toBe('coding');
+    expect(scoreQuestion('What is the CAP theorem?').kind).toBe('factual');
+  });
+
+  it('lets a bare follow-up fire while an acknowledgement does not', () => {
+    const followUp = scoreQuestion('why?');
+    expect(followUp.kind).toBe('follow_up');
+    expect(followUp.score).toBeGreaterThanOrEqual(3);
+    expect(scoreQuestion('right?').score).toBeLessThan(3);
+  });
+
+  it('carries the kind through the gate to the fired turn', () => {
+    const g = new TurnGate({ debounceMs: 900, cooldownMs: 4_000 });
+    g.offer(entry('Tell me about a time you led a migration'), 0);
+    const fired = g.tick(900);
+    expect(fired?.decision.kind).toBe('behavioral');
+  });
+});
+
 describe('TurnGate', () => {
   const mk = () => new TurnGate({ debounceMs: 900, cooldownMs: 4_000 });
 

@@ -2,12 +2,13 @@ import Anthropic from '@anthropic-ai/sdk';
 import {
   AnswerStreamParser,
   CHAT_MODELS,
-  LIVE_EFFORT,
-  buildCodingSystemPrompt,
-  buildSystemPrompt,
+  buildUserMessage,
   chatCostUsd,
+  effortForKind,
   modelKeyForTier,
+  selectPrompt,
   type ChatModelKey,
+  type QuestionKind,
   type SectionDelta,
   type Tier,
 } from '@ic/core';
@@ -40,6 +41,10 @@ export interface AnswerRequest {
   image?: { data: Buffer; mime: string } | undefined;
   /** CV / background, so answers cite real experience rather than inventing it. */
   profile?: string | undefined;
+  /** Question type, so the prompt and answer shape match what was asked. */
+  kind?: QuestionKind | undefined;
+  /** The assistant's own last answer, injected for a follow-up ("why that?"). */
+  priorAnswer?: string | undefined;
   signal?: AbortSignal;
 }
 
@@ -93,7 +98,7 @@ export async function generateAnswer(
     maxRetries: 1,
   });
 
-  const system = withImage ? buildCodingSystemPrompt(req.profile) : buildSystemPrompt(req.profile);
+  const system = selectPrompt(req.kind ?? 'general', withImage, req.profile);
 
   const content: Anthropic.ContentBlockParam[] = [];
   if (req.image) {
@@ -105,16 +110,16 @@ export async function generateAnswer(
         data: req.image.data.toString('base64'),
       },
     });
-    content.push({
-      type: 'text',
-      text: `Screen capture above. Recent conversation:\n${req.context}\n\nWhat is being asked: ${req.question}`,
-    });
-  } else {
-    content.push({
-      type: 'text',
-      text: `Recent conversation:\n${req.context}\n\nAnswer this: ${req.question}`,
-    });
   }
+  content.push({
+    type: 'text',
+    text: buildUserMessage({
+      context: req.context,
+      question: req.question,
+      withImage,
+      priorAnswer: req.priorAnswer,
+    }),
+  });
 
   const parser = new AnswerStreamParser();
   const t0 = Date.now();
@@ -132,7 +137,7 @@ export async function generateAnswer(
         system,
         // Adaptive is the only on-mode; budget_tokens is a 400 on this model.
         thinking: { type: 'adaptive' },
-        output_config: { effort: LIVE_EFFORT },
+        output_config: { effort: effortForKind(req.kind ?? 'general') },
         messages: [{ role: 'user', content }],
       },
       { signal: req.signal },

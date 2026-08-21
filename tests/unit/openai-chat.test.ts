@@ -117,4 +117,51 @@ describe('OpenAI-compatible streaming chat', () => {
       }),
     ).rejects.toThrow(/cannot accept images/);
   });
+
+  // The kind picks the system prompt and the prior answer is injected - proving
+  // both providers go through the shared selectPrompt/buildUserMessage helpers.
+  function captureBody(): () => string {
+    let sent = '';
+    agent()
+      .get('https://api.openai.com')
+      .intercept({ path: '/v1/chat/completions', method: 'POST' })
+      .reply((opts) => {
+        sent = typeof opts.body === 'string' ? opts.body : String(opts.body);
+        return { statusCode: 200, data: sse(['§QUICK\n', 'ok']), responseOptions: json };
+      });
+    return () => sent;
+  }
+
+  it('routes a behavioral kind to the STAR prompt and injects the prior answer', async () => {
+    const body = captureBody();
+    await generateAnswerOpenAiCompat({
+      apiKey: 'test',
+      modelKey: 'openai-fast',
+      context: 'Them: your background',
+      question: 'tell me about a time you led a migration',
+      kind: 'behavioral',
+      priorAnswer: 'We chose FAISS for latency.',
+    });
+    const msgs = (JSON.parse(body()) as { messages: { role: string; content: string }[] }).messages;
+    const system = msgs.find((m) => m.role === 'system')!.content;
+    const user = msgs.find((m) => m.role === 'user')!.content;
+    expect(system).toMatch(/STAR/);
+    expect(user).toContain('Your previous answer (for a follow-up):\nWe chose FAISS for latency.');
+    expect(user).toContain('Answer this: tell me about a time you led a migration');
+  });
+
+  it('routes a screenshot + system_design kind to the design prompt', async () => {
+    const body = captureBody();
+    await generateAnswerOpenAiCompat({
+      apiKey: 'test',
+      modelKey: 'openai-fast',
+      context: '',
+      question: 'design this',
+      kind: 'system_design',
+      image: { data: Buffer.from([1, 2, 3]), mime: 'image/jpeg' },
+    });
+    const msgs = (JSON.parse(body()) as { messages: { role: string; content: unknown }[] }).messages;
+    const system = msgs.find((m) => m.role === 'system')!.content as string;
+    expect(system).toMatch(/tradeoffs/i);
+  });
 });

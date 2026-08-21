@@ -66,6 +66,18 @@ describe('session framing is rejected', () => {
   }
 });
 
+describe('rhetorical checks are rejected', () => {
+  for (const t of ['Does that make sense?', 'Did that make sense?', 'You know what I mean?']) {
+    it(`rejects "${t}"`, () => {
+      expect(assessRelevance(t).relevant).toBe(false);
+      expect(fires(t)).toBe(false);
+    });
+  }
+  it('still fires a real question that merely contains "make sense"', () => {
+    expect(fires('Does this approach make sense for very large inputs?')).toBe(true);
+  });
+});
+
 describe('real questions still fire', () => {
   // The cost asymmetry matters: an unnecessary answer is a small waste, a
   // MISSED question is the product failing at the only moment it is needed.

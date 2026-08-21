@@ -181,6 +181,8 @@ export const AnswerStart = z.object({
   provider: z.enum(['anthropic', 'groq', 'gemini', 'openai']),
   model: z.string(),
   triggeredBy: z.enum(['turn_gate', 'manual', 'frame']),
+  /** What kind of question this is, so the phone can label the answer. */
+  kind: z.enum(['coding', 'system_design', 'behavioral', 'factual', 'follow_up', 'general']).optional(),
   /**
    * Which quality tier answered. The phone shows this, because an answer that
    * is quietly weaker than the last one is worse than a visibly degraded one -

@@ -2,10 +2,11 @@ import {
   AnswerStreamParser,
   CHAT_MODELS,
   ENDPOINTS,
-  buildCodingSystemPrompt,
-  buildSystemPrompt,
+  buildUserMessage,
   chatCostUsd,
+  selectPrompt,
   type ChatModelKey,
+  type QuestionKind,
   type SectionDelta,
 } from '@ic/core';
 
@@ -30,6 +31,10 @@ export interface OpenAiChatRequest {
   question: string;
   image?: { data: Buffer; mime: string } | undefined;
   profile?: string | undefined;
+  /** Question type, so the prompt and answer shape match what was asked. */
+  kind?: QuestionKind | undefined;
+  /** The assistant's own last answer, injected for a follow-up ("why that?"). */
+  priorAnswer?: string | undefined;
   signal?: AbortSignal;
 }
 
@@ -80,15 +85,21 @@ export async function generateAnswerOpenAiCompat(
     throw new OpenAiChatError(`${model.id} cannot accept images`, 0, false);
   }
 
-  const system = withImage ? buildCodingSystemPrompt(req.profile) : buildSystemPrompt(req.profile);
+  const system = selectPrompt(req.kind ?? 'general', withImage, req.profile);
+  const userText = buildUserMessage({
+    context: req.context,
+    question: req.question,
+    withImage,
+    priorAnswer: req.priorAnswer,
+  });
 
   // OpenAI multimodal content: text plus an inline data-URL image.
   const userContent: string | ChatContentPart[] = req.image
     ? [
         { type: 'image_url', image_url: { url: `data:${req.image.mime};base64,${req.image.data.toString('base64')}` } },
-        { type: 'text', text: `Screen capture above. Recent conversation:\n${req.context}\n\nWhat is being asked: ${req.question}` },
+        { type: 'text', text: userText },
       ]
-    : `Recent conversation:\n${req.context}\n\nAnswer this: ${req.question}`;
+    : userText;
 
   const body = {
     model: model.id,
