@@ -35,6 +35,15 @@ export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin({ exclude: BUNDLE })],
     resolve: { alias },
+    // ws optionally requires the native bufferutil/utf-8-validate addons; when
+    // ws is bundled, that optional require resolves to a broken stub and the
+    // first masked client frame throws "bufferUtil.unmask is not a function".
+    // These env checks are ws's own opt-out - baking them in as constants makes
+    // the bundle take the pure-JS fallback paths unconditionally.
+    define: {
+      'process.env.WS_NO_BUFFER_UTIL': '"1"',
+      'process.env.WS_NO_UTF_8_VALIDATE': '"1"',
+    },
     build: {
       // ESM so import.meta.dirname works. Electron 43 supports ESM main.
       rollupOptions: {
