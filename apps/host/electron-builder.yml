@@ -11,7 +11,7 @@
 # OWN API keys in the app's Settings; no key is ever bundled.
 
 appId: dev.interviewcopilot.app
-productName: Interview Copilot
+productName: JaiShreeRam
 copyright: ''
 # Pinned so electron-builder need not discover it through the hoisted monorepo
 # node_modules. Keep in step with the electron devDependency.
