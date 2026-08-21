@@ -102,7 +102,11 @@ once that machine's current receipt expires (default 30 days).
   [`wrangler.toml`](services/license-server/wrangler.toml) (default 30) plus the
   app's `graceMs` in `config.ts` (default 14 days). A user can be offline for up
   to roughly TTL + grace before needing to reconnect once.
-- **Per-licence expiry**: pass `expDays` when minting (0 = perpetual).
+- **Per-licence expiry**: keys default to **365 days, counted from first
+  activation** (a key can sit unsold and the customer still gets a full year).
+  Pass `expDays` when minting to change it (`0` = perpetual). When a licence
+  expires the app locks at its term and tells the user to email support for a
+  new key.
 
 ## Turning licensing back off
 
