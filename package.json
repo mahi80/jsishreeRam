@@ -20,9 +20,9 @@
     "build:host": "npm run build -w @ic/host",
     "build": "npm run build:pwa && npm run build:host",
     "dev": "npm run build:pwa && npm run dev -w @ic/host",
-    "dist": "npm run build && electron-builder --config apps/host/electron-builder.yml --projectDir apps/host",
+    "dist": "npm run build && electron-builder --config electron-builder.yml --projectDir apps/host",
     "start": "npm run build && electron apps/host",
-    "dist:dir": "npm run build && electron-builder --dir --config apps/host/electron-builder.yml --projectDir apps/host"
+    "dist:dir": "npm run build && electron-builder --dir --config electron-builder.yml --projectDir apps/host"
   },
   "devDependencies": {
     "@types/node": "^24.7.0",
