@@ -85,16 +85,43 @@ npm run dist
 
 Ship `release\JaiShreeRam-Setup-0.1.0.exe`. It now requires a licence.
 
-## Day-to-day: issuing keys
+## Day-to-day: issuing a key when a customer sends their Machine ID
 
-1. GitHub → **Actions** → **Mint licence** → **Run workflow**. Enter the customer
-   note, plan, and validity days (0 = perpetual). The new key appears in the run
-   summary.
-2. Send the customer the key. On first launch they paste it into the activation
-   screen (their Machine ID is shown there too, for support).
+**Important:** you do **not** feed the Machine ID into key generation. A minted
+key is generic until it is first activated, and it **auto-locks to the
+customer's machine the moment they activate it**. So the Machine ID a customer
+sends is for your **records and support** (knowing which key is whose, and moving
+someone to a new machine later) — keep it in the key's `note`.
 
-**Revoke** a key: Actions → **Revoke licence** → enter the key. It stops working
-once that machine's current receipt expires (default 30 days).
+To mint a key:
+
+1. Go to the private repo → **Actions** tab → **Mint licence** (left sidebar) →
+   **Run workflow**.
+2. Fill in:
+   - **note** — the customer's name/email and their Machine ID, e.g.
+     `Ravi <ravi@x.com> — MachineID: a1b2c3…`
+   - **plan** — `standard`
+   - **expDays** — `365` (the default; `0` = perpetual)
+3. Click **Run workflow**, wait ~15 seconds, open the run, and copy the key from
+   the **"Licence minted"** summary (`JSR-XXXX-XXXX-XXXX-XXXX`). The key is in the
+   run **summary**, not the logs.
+4. Email that key to the customer. They paste it into the app's activation screen
+   (which also shows their Machine ID) and click **Activate** — the key locks to
+   that machine.
+
+CLI equivalent (key still appears on the run's summary page):
+
+```bash
+gh workflow run mint-license.yml --repo mahi80/jsishreeRam \
+  -f note="Ravi ravi@x.com MachineID a1b2c3" -f expDays=365
+```
+
+**Move a customer to a new machine** (e.g. they reinstalled Windows, changing
+their Machine ID): revoke the old key and mint a new one.
+
+**Revoke** a key: Actions → **Revoke licence** → enter the key. It is refused at
+activation immediately, and any machine already running it locks at its next
+online re-check (within the 30-day receipt window).
 
 ## Tuning
 
