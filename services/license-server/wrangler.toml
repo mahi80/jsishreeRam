@@ -19,4 +19,4 @@ RECEIPT_TTL_DAYS = "30"
 # Created by: npx wrangler kv namespace create LICENSES
 [[kv_namespaces]]
 binding = "LICENSES"
-id = "<<PASTE_KV_NAMESPACE_ID>>"
+id = "acf574f753f94bdca9e51b1cb99c2f2f"
