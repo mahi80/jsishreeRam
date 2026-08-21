@@ -10,7 +10,9 @@ installer; the in-app UI calls itself Interview Copilot.
 
 ## Install
 
-Build the installer (or grab it from `release\`):
+**Prebuilt installer:** grab `JaiShreeRam-Setup-0.1.0.exe` from the repo's
+[Releases page](https://github.com/mahi80/jsishreeRam/releases) (private repo —
+sign in as the owner). Or build it yourself:
 
 ```bash
 npm run dist
@@ -124,6 +126,20 @@ Use **Test capture** to preview exactly what will be sent.
 > a test capture caught a provider console with an API key visible in
 > plaintext, and that key had to be revoked. Check the target before you fire,
 > and prefer a specific window over the whole screen.
+
+### Show / hide the control panel
+
+The laptop control panel already hides to the system tray when you close its
+window (the server, session, and paired phone all keep running). Two global
+shortcuts give keyboard control of that:
+
+- **Ctrl+Shift+2** — hide the control panel to the tray.
+- **Ctrl+Shift+0** — show it again.
+
+This affects only the laptop panel, which never shows answers anyway. It does
+**not** hide the recording indicator or the consent state — those live on every
+paired phone and stay up regardless, so the other participants can always tell
+the session is being recorded.
 
 ### 6. On the phone
 

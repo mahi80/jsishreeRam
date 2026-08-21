@@ -53,6 +53,19 @@ const HOTKEY_CANDIDATES = [
   'F9',
 ];
 let activeHotkey = HOTKEY_CANDIDATES[0]!;
+
+/**
+ * Window show/hide global shortcuts. These toggle ONLY the visibility of the
+ * desktop control panel - which never displays answers in the first place - and
+ * are just keyboard access to the close-to-tray behaviour that already exists.
+ * They do NOT touch the recording indicator or the consent broadcast: both live
+ * on every paired phone and stay up whether or not this window is on screen, so
+ * hiding the panel cannot hide from the other participants that the session is
+ * being recorded.
+ */
+const HIDE_HOTKEY = 'CommandOrControl+Shift+2';
+const SHOW_HOTKEY = 'CommandOrControl+Shift+0';
+
 let tray: Tray | null = null;
 /** Set true only by the tray's Quit item, so closing the window hides it. */
 let reallyQuitting = false;
@@ -89,8 +102,38 @@ function log(line: string): void {
  * Reports which one won so the UI can show it - a hotkey the user cannot see
  * is a hotkey they will assume is broken.
  */
+/** Show (creating if needed) and focus the control panel. */
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+    return;
+  }
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/** Hide the control panel to the tray; the server and session keep running. */
+function hideMainWindow(): void {
+  mainWindow?.hide();
+}
+
+/**
+ * Register the window show/hide shortcuts. Kept separate from the screenshot
+ * hotkey and re-registered whenever that one is (registerHotkey calls
+ * unregisterAll), so the pair survives an override of the screenshot key.
+ */
+function registerWindowHotkeys(): void {
+  if (globalShortcut.register(HIDE_HOTKEY, hideMainWindow)) {
+    log(`hide-window hotkey: ${HIDE_HOTKEY}`);
+  }
+  if (globalShortcut.register(SHOW_HOTKEY, showMainWindow)) {
+    log(`show-window hotkey: ${SHOW_HOTKEY}`);
+  }
+}
+
 function registerHotkey(preferred?: string): void {
   globalShortcut.unregisterAll();
+  registerWindowHotkeys();
   const order = preferred
     ? [preferred, ...HOTKEY_CANDIDATES.filter((c) => c !== preferred)]
     : HOTKEY_CANDIDATES;
@@ -225,13 +268,7 @@ function createTray(): void {
   const menu = Menu.buildFromTemplate([
     {
       label: 'Show window',
-      click: () => {
-        if (!mainWindow) createMainWindow();
-        else {
-          mainWindow.show();
-          mainWindow.focus();
-        }
-      },
+      click: showMainWindow,
     },
     {
       label: 'Stop session',
@@ -250,10 +287,7 @@ function createTray(): void {
     },
   ]);
   tray.setContextMenu(menu);
-  tray.on('double-click', () => {
-    if (!mainWindow) createMainWindow();
-    else mainWindow.show();
-  });
+  tray.on('double-click', showMainWindow);
 }
 
 app.whenReady().then(async () => {
