@@ -74,13 +74,17 @@ async function activate(req: Request, env: Env): Promise<Response> {
   if (rec.revoked) return json({ error: 'revoked' }, 403);
 
   const now = Date.now();
-  const licenseExpMs = rec.expDays > 0 ? rec.createdAt + rec.expDays * 86_400_000 : 0;
-  if (licenseExpMs && now > licenseExpMs) return json({ error: 'expired' }, 403);
-
   if (rec.fingerprint && rec.fingerprint !== fingerprint) {
     return json({ error: 'in-use' }, 409);
   }
-  if (!rec.fingerprint) {
+  // The licence term runs from FIRST activation, not from when the key was
+  // minted - a key can sit unsold and the customer still gets their full year.
+  const firstActivation = !rec.fingerprint;
+  const anchor = rec.activatedAt ?? now;
+  const licenseExpMs = rec.expDays > 0 ? anchor + rec.expDays * 86_400_000 : 0;
+  if (licenseExpMs && now > licenseExpMs) return json({ error: 'expired' }, 403);
+
+  if (firstActivation) {
     rec.fingerprint = fingerprint;
     rec.activatedAt = now;
     await env.LICENSES.put(licenseKey, JSON.stringify(rec));
@@ -105,7 +109,10 @@ async function mint(req: Request, env: Env): Promise<Response> {
   const body = await readJson(req);
   const plan = str(body['plan']) || 'standard';
   const note = str(body['note']);
-  const expDays = Math.max(0, Math.floor(Number(body['expDays'] ?? 0)) || 0);
+  // Default to a 1-year term (measured from first activation). Pass expDays: 0
+  // explicitly for a perpetual key.
+  const rawExp = body['expDays'];
+  const expDays = rawExp === undefined || rawExp === null ? 365 : Math.max(0, Math.floor(Number(rawExp)) || 0);
 
   const licenseKey = newLicenseKey();
   const rec: LicenseRecord = {

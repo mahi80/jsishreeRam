@@ -19,9 +19,9 @@ on:
         required: false
         default: standard
       expDays:
-        description: 'Licence validity in days (0 = perpetual)'
+        description: 'Licence validity in days from activation (0 = perpetual)'
         required: false
-        default: '0'
+        default: '365'
 
 jobs:
   mint:

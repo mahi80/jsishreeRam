@@ -25,6 +25,9 @@ import { activateLicense, type ActivateResult } from './activate.ts';
 /** A wall-clock jump backwards larger than this is treated as clock tampering. */
 const CLOCK_SKEW_MS = 60 * 60 * 1000;
 
+/** Where users are told to go for a new/renewed licence key. */
+const SUPPORT = 'kmsb80@gmail.com';
+
 export interface LicenseStatus {
   /** Is licensing enforced in this build at all? */
   enabled: boolean;
@@ -93,7 +96,7 @@ export class LicenseManager {
     }
     const stored = this.store.load();
     if (!stored) {
-      this.setUnlicensed('No licence found. Enter your licence key to activate this machine.');
+      this.setUnlicensed(`Enter your licence key to activate this machine. Need one? Contact ${SUPPORT}.`);
       return;
     }
 
@@ -113,10 +116,10 @@ export class LicenseManager {
     if (!result.ok) {
       const why =
         result.reason === 'wrong-machine'
-          ? 'This licence is registered to a different machine.'
+          ? `This licence is registered to a different machine. Contact ${SUPPORT} to move it.`
           : result.reason === 'expired'
-            ? 'Your licence needs to be re-activated online.'
-            : 'Your licence could not be verified. Please re-activate.';
+            ? `Your licence has expired. Contact ${SUPPORT} for a new licence key.`
+            : `Your licence could not be verified. Please re-activate, or contact ${SUPPORT}.`;
       this.setUnlicensed(why);
       if (result.reason === 'expired') void this.tryRenew(stored.receipt);
       return;
@@ -154,7 +157,17 @@ export class LicenseManager {
     const licenseId = this.licenseIdFrom(receipt);
     if (!licenseId) return;
     const result = await activateLicense(LICENSE_CONFIG.activationUrl, licenseId, this.fp);
-    if (!result.ok) return;
+    if (!result.ok) {
+      // The server DEFINITIVELY rejected it (expired / revoked / now on another
+      // machine): lock immediately rather than coasting through offline grace,
+      // so an expired licence stops the app at its term, not weeks later.
+      // 'offline'/'server' are transient - leave grace intact for genuine
+      // offline use.
+      if (result.code === 'expired' || result.code === 'revoked' || result.code === 'in-use') {
+        this.setUnlicensed(`${result.message} Contact ${SUPPORT} for a new licence key.`);
+      }
+      return;
+    }
     this.persistReceipt(result.receipt);
     const wall = Date.now();
     const stored = this.store.load();
@@ -173,7 +186,7 @@ export class LicenseManager {
     } else {
       // The server refused to re-issue (e.g. revoked). Lock now rather than
       // waiting for the old receipt's grace to run out.
-      this.setUnlicensed('This licence is no longer valid. Please contact support.');
+      this.setUnlicensed(`This licence is no longer valid. Contact ${SUPPORT} for a new licence key.`);
     }
   }
 
