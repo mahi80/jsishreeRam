@@ -41,6 +41,14 @@ interface Status {
   keys: { provider: string; present: boolean; last4: string | null }[];
   answerPref: string;
   hotkey: { accelerator: string; registered: boolean; choices: string[] };
+  license: {
+    enabled: boolean;
+    licensed: boolean;
+    machineId: string;
+    plan: string | null;
+    offlineGrace: boolean;
+    message: string | null;
+  } | null;
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -157,6 +165,7 @@ function fmtUsd(n: number) {
 // Narrow once, here, rather than pretending the bridge is type-safe.
 window.ic.onStatus((raw) => {
   const s = raw as Status;
+  renderLicenseGate(s.license);
   const hk = $('hotkeyBadge');
   hk.textContent = s.hotkey.registered ? `${s.hotkey.accelerator} ready` : 'hotkey unavailable';
   hk.className = `badge ${s.hotkey.registered ? 'ok' : 'bad'}`;
@@ -246,3 +255,71 @@ function escapeHtml(s: string): string {
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
   );
 }
+
+// -----------------------------------------------------------------------------
+// Licensing gate. A full-window overlay shown only when this build enforces
+// licensing AND is not currently activated. When licensing is disabled (dev
+// builds) the overlay never appears and nothing here runs.
+// -----------------------------------------------------------------------------
+function renderLicenseGate(lic: Status['license']): void {
+  const gate = $('licenseGate');
+  const locked = !!lic && lic.enabled && !lic.licensed;
+  gate.classList.toggle('hidden', !locked);
+  if (!lic) return;
+
+  // Reflect an offline-grace state on the visible panel even when unlocked.
+  const badge = $('licenseBadge');
+  if (lic.enabled) {
+    badge.classList.remove('hidden');
+    badge.textContent = lic.licensed ? (lic.offlineGrace ? 'licensed · offline' : 'licensed') : 'not activated';
+    badge.className = `badge ${lic.licensed ? 'ok' : 'bad'}`;
+  } else {
+    badge.classList.add('hidden');
+  }
+
+  if (locked) {
+    $('licenseMachineId').textContent = lic.machineId;
+    const msg = $('licenseGateMsg');
+    if (lic.message) msg.textContent = lic.message;
+  }
+}
+
+$('licenseCopyId').addEventListener('click', async () => {
+  const id = $('licenseMachineId').textContent ?? '';
+  try {
+    await navigator.clipboard.writeText(id);
+    const btn = $('licenseCopyId');
+    const prev = btn.textContent;
+    btn.textContent = 'Copied';
+    setTimeout(() => (btn.textContent = prev), 1200);
+  } catch {
+    /* clipboard blocked - the id is on screen to copy manually */
+  }
+});
+
+$('licenseActivateBtn').addEventListener('click', async () => {
+  const input = $('licenseKey') as HTMLInputElement;
+  const btn = $('licenseActivateBtn') as HTMLButtonElement;
+  const out = $('licenseGateMsg');
+  const key = input.value.trim();
+  if (!key) {
+    out.textContent = 'Enter your licence key.';
+    return;
+  }
+  btn.disabled = true;
+  out.textContent = 'Activating…';
+  try {
+    const res = await window.ic.activateLicense(key);
+    if (res.ok) {
+      out.textContent = 'Activated. Unlocking…';
+      input.value = '';
+    } else {
+      out.textContent = res.message;
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Prime the gate immediately, rather than waiting for the first status tick.
+window.ic.licenseStatus().then(renderLicenseGate);

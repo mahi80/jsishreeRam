@@ -15,6 +15,7 @@
     <button class="tab" data-tab="keys">Keys</button>
     <button class="tab" data-tab="log">Log</button>
     <div class="spacer"></div>
+    <div id="licenseBadge" class="badge hidden">licence</div>
     <div id="hotkeyBadge" class="badge">hotkey</div>
   </nav>
 
@@ -124,6 +125,29 @@
       <div class="card"><h2>Log</h2><pre id="logOut" class="out tall"></pre></div>
     </section>
   </main>
+
+  <!-- Activation gate. Hidden unless this build enforces licensing and is not
+       yet activated on this machine. Covers the whole window so the gated
+       features cannot be reached without a valid licence. -->
+  <div id="licenseGate" class="gate hidden">
+    <div class="gate-card">
+      <h2>Activate JaiShreeRam</h2>
+      <p class="hint">This copy needs a licence key. Each key activates one machine.</p>
+
+      <label class="gate-label">Your Machine ID</label>
+      <div class="gate-idrow">
+        <code id="licenseMachineId">—</code>
+        <button id="licenseCopyId" type="button">Copy</button>
+      </div>
+      <p class="hint">Send this Machine ID to get a key, or paste a key you already have.</p>
+
+      <label class="gate-label" for="licenseKey">Licence key</label>
+      <input id="licenseKey" type="text" autocomplete="off" spellcheck="false" placeholder="JSR-XXXX-XXXX-XXXX-XXXX" />
+      <div class="actions"><button id="licenseActivateBtn" class="primary">Activate</button></div>
+      <p id="licenseGateMsg" class="gate-msg"></p>
+    </div>
+  </div>
+
   <script type="module" src="./index.ts"></script>
 </body>
 </html>

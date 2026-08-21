@@ -1,0 +1,44 @@
+name: Revoke licence
+
+# Revoke a previously minted key. It stops working once the machine's current
+# receipt expires (default 30 days) and the app tries to re-activate.
+#
+# Uses the same secrets as Mint licence: LICENSE_WORKER_URL, LICENSE_ADMIN_TOKEN.
+
+on:
+  workflow_dispatch:
+    inputs:
+      licenseKey:
+        description: 'Licence key to revoke (JSR-XXXX-XXXX-XXXX-XXXX)'
+        required: true
+
+jobs:
+  revoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Revoke a licence key
+        env:
+          WORKER_URL: ${{ secrets.LICENSE_WORKER_URL }}
+          ADMIN_TOKEN: ${{ secrets.LICENSE_ADMIN_TOKEN }}
+          LICENSE_KEY: ${{ inputs.licenseKey }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WORKER_URL:-}" ] || [ -z "${ADMIN_TOKEN:-}" ]; then
+            echo "::error::Set the LICENSE_WORKER_URL and LICENSE_ADMIN_TOKEN repo secrets first."
+            exit 1
+          fi
+          body=$(jq -nc --arg key "$LICENSE_KEY" '{licenseKey:$key}')
+          resp=$(curl -fsS -X POST "$WORKER_URL/revoke" \
+            -H "authorization: Bearer $ADMIN_TOKEN" \
+            -H 'content-type: application/json' \
+            -d "$body")
+          ok=$(echo "$resp" | jq -r '.ok // false')
+          if [ "$ok" != "true" ]; then
+            echo "::error::Revoke failed. Response: $resp"
+            exit 1
+          fi
+          {
+            echo "### Licence revoked"
+            echo ""
+            echo "\`$LICENSE_KEY\` will stop working once its current receipt expires."
+          } >> "$GITHUB_STEP_SUMMARY"

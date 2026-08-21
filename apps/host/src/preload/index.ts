@@ -52,6 +52,20 @@ const api = {
     ipcRenderer.invoke('keys:set', provider, key),
   testKeys: () => ipcRenderer.invoke('keys:test'),
 
+  // licensing
+  licenseStatus: (): Promise<{
+    enabled: boolean;
+    licensed: boolean;
+    machineId: string;
+    plan: string | null;
+    offlineGrace: boolean;
+    message: string | null;
+  } | null> => ipcRenderer.invoke('license:status'),
+  activateLicense: (
+    key: string,
+  ): Promise<{ ok: true; receipt: string } | { ok: false; code: string; message: string }> =>
+    ipcRenderer.invoke('license:activate', key),
+
   // capture renderer only
   onCaptureStart: (cb: (channels: string[]) => void) => {
     const h = (_e: unknown, c: string[]) => cb(c);

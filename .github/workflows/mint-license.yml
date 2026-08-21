@@ -1,0 +1,64 @@
+name: Mint licence
+
+# Your "generate a licence key" button. Run it from the Actions tab
+# (Run workflow), fill in the customer note, and the new key is printed in the
+# run summary. It calls the deployed licence Worker's admin endpoint.
+#
+# Required repo secrets (Settings -> Secrets and variables -> Actions):
+#   LICENSE_WORKER_URL    e.g. https://jaishreeram-license.<you>.workers.dev
+#   LICENSE_ADMIN_TOKEN   the same value you set as the Worker's ADMIN_TOKEN
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: 'Customer name / email (for your records)'
+        required: true
+      plan:
+        description: 'Plan label'
+        required: false
+        default: standard
+      expDays:
+        description: 'Licence validity in days (0 = perpetual)'
+        required: false
+        default: '0'
+
+jobs:
+  mint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint a licence key
+        env:
+          WORKER_URL: ${{ secrets.LICENSE_WORKER_URL }}
+          ADMIN_TOKEN: ${{ secrets.LICENSE_ADMIN_TOKEN }}
+          # Passed via env, never interpolated into the script, to avoid injection.
+          NOTE: ${{ inputs.note }}
+          PLAN: ${{ inputs.plan }}
+          EXP_DAYS: ${{ inputs.expDays }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WORKER_URL:-}" ] || [ -z "${ADMIN_TOKEN:-}" ]; then
+            echo "::error::Set the LICENSE_WORKER_URL and LICENSE_ADMIN_TOKEN repo secrets first."
+            exit 1
+          fi
+          body=$(jq -nc --arg note "$NOTE" --arg plan "$PLAN" --argjson expDays "${EXP_DAYS:-0}" \
+            '{note:$note, plan:$plan, expDays:$expDays}')
+          resp=$(curl -fsS -X POST "$WORKER_URL/mint" \
+            -H "authorization: Bearer $ADMIN_TOKEN" \
+            -H 'content-type: application/json' \
+            -d "$body")
+          key=$(echo "$resp" | jq -r '.licenseKey')
+          if [ -z "$key" ] || [ "$key" = "null" ]; then
+            echo "::error::Worker did not return a licence key. Response: $resp"
+            exit 1
+          fi
+          {
+            echo "### Licence minted"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Key | \`$key\` |"
+            echo "| Plan | $PLAN |"
+            echo "| Expiry (days) | $EXP_DAYS |"
+            echo "| Note | $NOTE |"
+          } >> "$GITHUB_STEP_SUMMARY"

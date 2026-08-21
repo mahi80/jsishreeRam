@@ -190,6 +190,21 @@ Prereqs: Node 24+, Windows 11. All milestones (M0–M6) are done: secure-context
 spike, model registry + preflight, TLS + QR pairing, dual-channel audio + ASR,
 streamed answers, screenshots, chat UI, installer.
 
+## Licensing (optional)
+
+The app can require a **licence key**, with each key locked to **one machine**.
+It ships **unlocked** until you configure it, so dev builds are unaffected.
+
+- A **Cloudflare Worker + KV** (free tier) is the activation authority — first
+  machine to activate a key binds it; a second machine is refused.
+- Keys are minted from a **GitHub Action** ("Mint licence" → Run workflow).
+- After activation the app verifies a **signed receipt offline**, so users need
+  internet only for the first activation (and a silent re-check every ~30 days).
+
+Full setup and operation: [LICENSING.md](LICENSING.md). Note that no
+client-side check is unbreakable in an Electron app — licensing deters casual
+sharing and enforces one-machine-per-key, it is not hard DRM.
+
 ## Providers
 
 | Role | Provider | Model |

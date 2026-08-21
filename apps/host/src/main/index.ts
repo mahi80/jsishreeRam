@@ -13,6 +13,7 @@ import { SecretStore, redactSecrets } from './secrets/store.ts';
 import { Session } from './session.ts';
 import { listTargets } from './capture/targets.ts';
 import { armedSource, deliverFrame, failFrame } from './capture/frame.ts';
+import { LicenseManager } from './license/manager.ts';
 
 /**
  * Ambient provider keys are deleted before anything can read them. An inherited
@@ -85,6 +86,7 @@ let hub: Hub | null = null;
 let pairing: PairingStore | null = null;
 let sessionObj: Session | null = null;
 let secrets: SecretStore | null = null;
+let licenseObj: LicenseManager | null = null;
 let lastSignature = '';
 
 const logLines: string[] = [];
@@ -144,6 +146,7 @@ function registerHotkey(preferred?: string): void {
     // skips the ones the OS refuses outright.
     if (globalShortcut.isRegistered(candidate)) continue;
     const ok = globalShortcut.register(candidate, () => {
+      if (!ensureLicensed()) return;
       log(`hotkey ${candidate}: capturing screen`);
       void sessionObj?.answerFromScreen();
     });
@@ -170,7 +173,25 @@ function pushStatus(): void {
       registered: globalShortcut.isRegistered(activeHotkey),
       choices: HOTKEY_CANDIDATES,
     },
+    license: licenseObj?.status() ?? null,
   });
+}
+
+/**
+ * Gate for every answer-producing action. Returns true when the app may run its
+ * gated features. When it returns false it notifies the panel so the licence
+ * screen can surface, and logs the block. Licensing that is not configured
+ * (dev builds) always returns true - see license/manager.ts.
+ */
+function ensureLicensed(): boolean {
+  if (!licenseObj || licenseObj.licensed) return true;
+  log('blocked: this copy is not activated - enter a licence key to continue');
+  pushStatus();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.show();
+    mainWindow.focus();
+  }
+  return false;
 }
 
 function createMainWindow(): void {
@@ -385,6 +406,7 @@ app.whenReady().then(async () => {
         // withFrame means "capture my laptop and solve what is on it" - the
         // phone becomes the remote shutter, so your hands never go near the
         // laptop keyboard mid-interview.
+        if (!ensureLicensed()) return;
         if (msg.withFrame) void sessionObj?.answerFromScreen();
         else sessionObj?.answerNow(msg.question);
       } else if (msg.t === 'capture.declined') {
@@ -400,12 +422,29 @@ app.whenReady().then(async () => {
       pushStatus();
     },
     onBinary: (d, meta, data) => {
+      if (meta.kind === 'frame' && !ensureLicensed()) return;
       log(`received ${meta.kind} from ${d.name} (${(data.length / 1024) | 0} KB)`);
       if (meta.kind === 'frame') void sessionObj?.answerFromImage(data);
     },
   });
 
-  sessionObj = new Session({ hub, secrets, log, captureWindow: () => captureWindow });
+  // Licensing. Evaluated before the session/window so the gate is authoritative
+  // on first paint and can be consulted from inside Session.answer(). When
+  // licensing is not configured this is a no-op and the app is unlocked (dev
+  // builds); a configured build requires activation.
+  licenseObj = new LicenseManager(app.getPath('userData'), log);
+  await licenseObj.refresh();
+  if (licenseObj.enabled) {
+    log(licenseObj.licensed ? 'licence: active' : 'licence: NOT activated - enter a key to unlock');
+  }
+
+  sessionObj = new Session({
+    hub,
+    secrets,
+    log,
+    captureWindow: () => captureWindow,
+    isLicensed: () => licenseObj?.licensed ?? true,
+  });
 
   createMainWindow();
   createCaptureWindow();
@@ -436,6 +475,14 @@ app.whenReady().then(async () => {
   }, 5_000);
 
   setInterval(pushStatus, 1_000);
+
+  // Re-verify the licence hourly so revocation and expiry take effect within a
+  // long-running session, and a stale (offline) receipt refreshes once the
+  // machine is back online. No-op when licensing is not configured.
+  if (licenseObj?.enabled) {
+    setInterval(() => void licenseObj?.refresh().then(pushStatus), 60 * 60 * 1000);
+  }
+
   lastSignature = interfaceSignature();
 
   app.on('activate', () => {
@@ -467,6 +514,7 @@ ipcMain.handle('pair:new', async () => {
 });
 
 ipcMain.handle('session:start', (_e, channels: AudioSource[], profile?: string) => {
+  if (!ensureLicensed()) return;
   sessionObj?.start(channels, profile);
   captureWindow?.webContents.send('capture:start', channels);
   pushStatus();
@@ -483,8 +531,14 @@ ipcMain.handle('session:profile', (_e, p: string) => sessionObj?.setProfile(p ||
 ipcMain.handle('session:pinTier', (_e, t: Tier | null) => sessionObj?.pinTier(t));
 ipcMain.handle('session:practice', (_e, on: boolean) => sessionObj?.setPracticeMode(on));
 ipcMain.handle('session:englishOnly', (_e, on: boolean) => sessionObj?.setEnglishOnly(on));
-ipcMain.handle('session:answerNow', () => sessionObj?.answerNow());
-ipcMain.handle('session:screenshot', () => sessionObj?.answerFromScreen());
+ipcMain.handle('session:answerNow', () => {
+  if (!ensureLicensed()) return;
+  sessionObj?.answerNow();
+});
+ipcMain.handle('session:screenshot', () => {
+  if (!ensureLicensed()) return;
+  void sessionObj?.answerFromScreen();
+});
 ipcMain.handle('device:kick', (_e, id: string) => hub?.kick(id));
 ipcMain.handle('capture:targets', () => listTargets());
 ipcMain.handle('capture:test', () => sessionObj?.testCapture());
@@ -524,6 +578,14 @@ ipcMain.handle('keys:set', async (_e, provider: ProviderId, key: string) => {
   } catch (e) {
     return { ok: false, error: String(e) };
   }
+});
+
+ipcMain.handle('license:status', () => licenseObj?.status() ?? null);
+ipcMain.handle('license:activate', async (_e, key: string) => {
+  if (!licenseObj) return { ok: false, code: 'server', message: 'Licensing not ready.' };
+  const result = await licenseObj.activate(key);
+  pushStatus();
+  return result;
 });
 
 ipcMain.handle('keys:test', async () => {

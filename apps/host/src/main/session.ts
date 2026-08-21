@@ -46,6 +46,13 @@ export interface SessionOptions {
   log(line: string): void;
   /** The hidden renderer that owns capture streams. Windows need a stream. */
   captureWindow?: () => import('electron').BrowserWindow | null;
+  /**
+   * License gate. Every answer flows through answer(), so checking here closes
+   * the door on ALL entry points at once - including ones added later - rather
+   * than relying on each caller to remember. Returns true when answers are
+   * permitted (always true when licensing is not configured).
+   */
+  isLicensed?: () => boolean;
 }
 
 export interface CostLedger {
@@ -142,12 +149,14 @@ export class Session {
 
   private ticker: NodeJS.Timeout | null = null;
   private readonly captureWindow: () => import('electron').BrowserWindow | null;
+  private readonly isLicensed: () => boolean;
 
   constructor(opts: SessionOptions) {
     this.hub = opts.hub;
     this.secrets = opts.secrets;
     this.log = opts.log;
     this.captureWindow = opts.captureWindow ?? (() => null);
+    this.isLicensed = opts.isLicensed ?? (() => true);
   }
 
   // -------------------------------------------------------------------------
@@ -535,6 +544,12 @@ export class Session {
     triggeredBy: 'turn_gate' | 'manual' | 'frame',
     frame?: CapturedFrame,
   ): Promise<void> {
+    // Single license choke point: no answer is produced by any path - IPC,
+    // hotkey, phone answer.request, or a phone camera frame - without this.
+    if (!this.isLicensed()) {
+      this.log('answer blocked: this copy is not activated');
+      return;
+    }
     const now = Date.now();
     const needsVision = !!frame;
 

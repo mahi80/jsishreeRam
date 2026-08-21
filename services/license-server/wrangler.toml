@@ -1,0 +1,22 @@
+# JaiShreeRam licence server.
+#
+# Deploy (see ../../LICENSING.md for the full walkthrough):
+#   1. npm install
+#   2. npx wrangler kv namespace create LICENSES   # paste the id below
+#   3. npx wrangler secret put SIGNING_KEY_PKCS8    # from scripts/gen-keypair.mjs
+#   4. npx wrangler secret put ADMIN_TOKEN          # any long random string
+#   5. npx wrangler deploy
+
+name = "jaishreeram-license"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"   # Ed25519 in Web Crypto is enabled by default on recent dates
+
+# Days a signed receipt stays valid before the app silently re-activates online.
+# Also the maximum a user can be offline (plus the app's own grace window).
+[vars]
+RECEIPT_TTL_DAYS = "30"
+
+# Created by: npx wrangler kv namespace create LICENSES
+[[kv_namespaces]]
+binding = "LICENSES"
+id = "<<PASTE_KV_NAMESPACE_ID>>"
