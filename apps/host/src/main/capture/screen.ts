@@ -22,7 +22,7 @@ export function thumbnailDataUrl(jpeg: Buffer, maxEdge = 360, quality = 45): str
 }
 
 /**
- * Screenshot capture for the Ctrl+Shift+S hotkey.
+ * Screenshot capture for the screenshot hotkey (default Ctrl+Shift+1).
  *
  * Uses desktopCapturer directly in the main process. It returns a NativeImage
  * thumbnail at whatever size you ask for, so requesting the display's full

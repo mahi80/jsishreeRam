@@ -482,7 +482,7 @@ export class Session {
     }
   }
 
-  /** Ctrl+Shift+S: capture the screen and solve what is on it. */
+  /** Screenshot hotkey: capture the screen and solve what is on it. */
   async answerFromScreen(): Promise<void> {
     try {
       const frame = await captureTarget({

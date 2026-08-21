@@ -1,24 +1,195 @@
-# Interview Copilot
+# JaiShreeRam — LAN interview & meeting copilot
 
-A LAN-first meeting assistant. A Windows laptop captures its own system audio
-and screen, transcribes via Groq Whisper, generates answers with Claude, and
-streams them over the local network to a phone acting as a second screen.
+A LAN-first meeting assistant. A Windows laptop (the **host**) captures its own
+system audio and microphone, transcribes via Groq Whisper, generates answers
+with Claude / OpenAI / Groq, and streams them over the local network to a phone
+acting as a second screen. The desktop app is branded **JaiShreeRam** in the
+installer; the in-app UI calls itself Interview Copilot.
 
 **The host holds every API key.** The phone needs no internet — only the host does.
 
-## Status
+## Install
 
-| Milestone | State |
-|---|---|
-| M0 — secure-context spike | **done** — verified on a real Android phone, see below |
-| M1 — scaffold, model registry, preflight, chunker, tier breaker | **done** |
-| M2 — LAN daemon, TLS, QR pairing, WS room, consent indicator | **done** |
-| M3 — continuous dual-channel audio, VAD, ASR, live transcript | **done** |
-| M4 — streamed answers to the phone | **done** |
-| M5 — Ctrl+Shift+S screenshot, phone camera, coding answers | **done** |
-| M6 — installer, diagnostics | not started |
+Build the installer (or grab it from `release\`):
 
-102 tests, typecheck clean, app boots and serves.
+```bash
+npm run dist
+```
+
+That produces `release\JaiShreeRam-Setup-0.1.0.exe` — a per-user NSIS installer
+(no admin rights needed, install directory changeable, desktop + Start-menu
+shortcuts). The app is **unsigned**, so SmartScreen will warn on first run:
+*More info → Run anyway*. Keys are **never** bundled — every user brings their
+own (see [API keys](#2-api-keys--keys-tab)).
+
+One-time network setup on the laptop, elevated:
+
+```powershell
+spike/secure-context/setup-lan.ps1
+```
+
+Windows blocks inbound connections on `Public` Wi-Fi regardless of firewall
+rules, so this flips the network to `Private` and opens the ports. It fails
+silently otherwise and looks exactly like AP isolation. Reversible via
+`teardown-lan.ps1`. Also strongly recommended: a **static DHCP reservation**
+for the laptop on your router — paired phones are remembered per IP address,
+so a moving IP forces re-pairing.
+
+## How to use it
+
+### 1. Start the app
+
+The host serves HTTPS on **port 18443** (if taken it walks down
+18444 → 28443 → 38443 → 41443 — the Log tab shows the real one) and a plain-HTTP
+certificate download page on **port 18080**. Closing the window hides the app
+to the **system tray** and everything keeps running; right-click the tray icon
+to quit.
+
+### 2. API keys — *Keys* tab
+
+Three providers, each with its own field and **Save** button:
+
+| Provider | Used for | Key looks like |
+|---|---|---|
+| Anthropic | answers + vision | `sk-ant-...` |
+| Groq | speech-to-text + fast answers | `gsk_...` |
+| OpenAI | fast vision answers | `sk-...` |
+
+Hit **Check keys and models** — it asks each provider what it actually serves
+today and reports `OK — every required model is live.` or what's missing.
+
+Keys are stored with **Windows DPAPI** (Electron `safeStorage`) and stay in the
+main process — never sent to the phone, never written in plain text, never in
+this repo. Bulk alternative: drop
+`%APPDATA%\interview-copilot\keys.json` containing
+`{ "anthropic": "…", "groq": "…", "openai": "…" }` — it imports into secure
+storage on the next launch, after which you can delete the file. (The data
+directory is `interview-copilot` even in the JaiShreeRam-branded install.)
+
+### 3. Pair the phone — *Pair phone* tab
+
+**First time on a phone, install the local CA certificate** (the phone's
+browser only allows camera/mic on a trusted HTTPS origin):
+
+- Open `http://<laptop-ip>:18080` on the phone and tap **Download certificate**.
+- **Android:** Settings → Security & privacy → More security settings →
+  Encryption & credentials → Install a certificate → **CA certificate** → pick
+  the downloaded file. Android requires a screen lock before it will install one.
+- **iOS:** after downloading in Safari, Settings → General → VPN & Device
+  Management → install the profile — **then** the step everyone misses:
+  Settings → General → About → Certificate Trust Settings → toggle **full
+  trust** for the cert.
+
+Then tap **Generate pairing code** on the laptop and scan the QR with the
+phone. Codes are valid **120 seconds, one use**; the token travels in the URL
+fragment so it never appears in any server log. Paired devices are remembered
+across restarts (30 days, revocable per-device with **Remove** or globally with
+**Forget all devices**) — you scan once. If the phone won't connect at all,
+the Wi-Fi likely blocks device-to-device traffic: use a phone hotspot or USB.
+
+### 4. Run a session — *Session* tab
+
+Tick the channels — **System audio (the other person)** and **Microphone
+(you)** — and press **Start session**. Useful switches:
+
+- **English only** (on by default) — drops speech detected as another language.
+- **Practice mode** — lets your *own* voice trigger answers. Needed when
+  rehearsing alone; otherwise only the other person's audio triggers.
+- **Answer speed** — *Fastest* (Groq text / OpenAI vision, ~0.5 s), *Balanced*
+  (gpt-4o-mini, ~1 s), *Best* (Claude Opus 5, ~3–4 s, default).
+- **Your background** — paste your CV or project notes; answers cite it
+  instead of inventing experience.
+- The disclosure checkbox records that you've told the other participants the
+  session is being recorded; consent state is logged and broadcast to devices.
+
+The laptop shows status only (cost, first-token latency, transcript size,
+noise floor); **answers appear on the phone, never on the laptop screen**.
+
+### 5. Screenshots — solve what's on screen
+
+Press the screenshot hotkey anywhere — default **Ctrl+Shift+1** — and the host
+captures the screen, sends it to the vision model, and streams a worked
+solution to the phone. Nothing is drawn on the laptop, so nothing shows in a
+screen share. If `Ctrl+Shift+1` is claimed by another app the host falls back
+down a candidate list (`Ctrl+Alt+S`, `Alt+Shift+S`, …) and the Session tab has
+a picker to change it — the active binding is shown in the top-right badge.
+(`Ctrl+Shift+S` is deliberately *not* used: Snipping Tool and half of Windows
+fight over it.)
+
+**Screenshot target** narrows capture to a single application window — e.g.
+just the browser tab with the coding problem — instead of the whole screen.
+Use **Test capture** to preview exactly what will be sent.
+
+> **A screenshot ships whatever is on screen to the model.** During development
+> a test capture caught a provider console with an API key visible in
+> plaintext, and that key had to be revoked. Check the target before you fire,
+> and prefer a specific window over the whole screen.
+
+### 6. On the phone
+
+One chat thread: dim live captions labelled **Interviewer** / **You**, answer
+bubbles that stream in (big-type quick answer → bullets → code block with a
+**Copy** button → collapsible **More detail**), and your own typed messages.
+
+- **Type to ask your own question…** + **Send** — typed interjections.
+- **Answer that** — answer the interviewer's last utterance without typing.
+- **Laptop screen** — fire the screenshot capture remotely, hands never
+  touching the laptop.
+- **Phone mic** — stream the phone's microphone to the host (16 kHz), for when
+  the phone is the better-placed microphone.
+
+A recording indicator bar is pinned above everything and cannot be dismissed:
+red **Recording <channels>** with a live timer, grey **Not recording**, amber
+**Disconnected — recording state unknown**. The phone auto-reconnects with
+backoff if the socket drops.
+
+### What each device does
+
+| | Laptop | Phone |
+|---|---|---|
+| System audio (the other person) | captured | — |
+| Microphone (you) | captured | streamable via **Phone mic** |
+| Screen | hotkey / **Screenshot now** | trigger remotely via **Laptop screen** |
+| Typed questions | — | composer + **Answer that** |
+| Answers displayed | no, deliberately | yes |
+
+Both audio channels are captured **separately**, which is what lets the app
+tell who spoke. That is why it never answers a question you asked yourself
+(unless Practice mode is on), with no diarization involved.
+
+## Development
+
+```bash
+npm run build       # PWA + Electron host
+npm start           # build + run
+npm run dev         # dev mode
+npm test            # vitest — 179 tests, fully offline
+npm run typecheck   # tsc --noEmit over the whole workspace
+npm run preflight   # ask each provider what it is actually serving today
+npm run dist        # installer -> release\JaiShreeRam-Setup-<ver>.exe
+npm run dist:dir    # unpacked build (fast, no installer)
+```
+
+Prereqs: Node 24+, Windows 11. All milestones (M0–M6) are done: secure-context
+spike, model registry + preflight, TLS + QR pairing, dual-channel audio + ASR,
+streamed answers, screenshots, chat UI, installer.
+
+## Providers
+
+| Role | Provider | Model |
+|---|---|---|
+| Answers + vision (Best) | Anthropic | `claude-opus-5` (`claude-haiku-4-5` as the latency tier) |
+| Speech-to-text | Groq | `whisper-large-v3-turbo` — $0.04/hr, multilingual |
+| Fast text (Fastest) | Groq | `openai/gpt-oss-20b` |
+| Fast vision / Balanced | OpenAI | `gpt-4o-mini` |
+| Optional | Google | `gemini-3.7-flash` |
+
+**Every model ID and price lives in exactly one file**
+(`packages/core/src/llm/models.ts`). Groq decommissioned the entire Llama
+family on 2026-08-16 while their own quickstart still pasted the dead ID into
+sample code. `npm run preflight` asks each provider what it serves *today* and
+refuses to start if something we depend on has gone; a weekly CI canary does
+the same unattended.
 
 ## M0 result — measured, not assumed
 
@@ -33,120 +204,15 @@ Run on Android Chrome 151 against `https://192.168.1.36:18443`:
 | Service worker | available — PWA install is possible |
 | WebSocket | `wss://` echo round-trip 175 ms |
 
-Two things this settles:
-
-1. **The phone can capture.** Camera and mic both work on a LAN origin, so the
-   phone is a real capture device, not display-only.
-2. **The frame-capture deadline stays at ~8000 ms.** First frame measured
-   2267 ms — technically inside a 2500 ms budget, but with ~10% margin. Cold
-   start in poor light with autofocus hunting will exceed it, and a deadline
-   that expires on camera warm-up rather than on the human is a bug that only
-   shows up in the interview. The camera also returned **portrait** (824×1920),
-   so downscaling must clamp the *longer* edge.
-
-Reproduce with `spike/secure-context/` — see its README.
-
-## How it runs
-
-```bash
-npm run build     # PWA + Electron host
-npm start         # or: npm run dev
-```
-
-1. **Keys** tab — paste your Anthropic and Groq keys, hit *Check keys and models*.
-2. **Pair phone** tab — generate a code, scan it. First time on a phone, install
-   the CA from the URL shown (see M0 below).
-3. **Session** tab — tick the channels, start. The laptop shows status only;
-   answers appear on the phone.
-4. **Ctrl+Shift+S** anywhere captures and sends a worked solution to the phone.
-   Nothing is drawn on the laptop, so nothing appears in a screen share.
-   The phone's **Laptop screen** button fires the same capture remotely, so your
-   hands never move to the laptop keyboard.
-
-### Screenshot targets
-
-Session tab → *Screenshot target*. Either the whole active screen (the display
-your cursor is on) or a single application window, e.g. just the Chrome tab with
-the coding problem.
-
-Worth knowing: on Windows a window's `desktopCapturer` **thumbnail comes back
-empty at every size** — verified from 1920×1080 down to 150×150. Screens work
-that way, windows do not. So a window is captured by opening a real capture
-stream and taking one frame, which is why window capture needs the hidden
-renderer and full-screen capture does not.
-
-> **A screenshot ships whatever is on screen to the model.** During development
-> a test capture caught a provider console with an API key visible in plaintext,
-> and that key had to be revoked. Check what is on the target before you fire,
-> and prefer a specific window over the whole screen.
-
-### What each device does
-
-| | Laptop | Phone |
-|---|---|---|
-| System audio (the other person) | captured | — |
-| Microphone (you) | captured | — |
-| Screen | Ctrl+Shift+S | — |
-| Camera | — | photograph a whiteboard or a second screen |
-| Answers displayed | no, deliberately | yes |
-
-Both audio channels are captured **separately**, which is what lets the app tell
-who spoke. That is why it never answers a question you asked yourself, with no
-diarization involved.
-
-## Prerequisites
-
-- Node 24+, Windows 11
-- **Wi-Fi must be a `Private` network** and the ports open. Windows blocks
-  inbound on `Public` regardless of any rule, so a Private-scoped rule is inert
-  until the category flips — this fails silently and looks like AP isolation.
-  Run once, elevated: `spike/secure-context/setup-lan.ps1` (reversible via
-  `teardown-lan.ps1`).
-- A static DHCP reservation for this laptop on your router. Five minutes, and it
-  removes the whole class of "the host's IP moved mid-session" failures.
-
-## Commands
-
-```bash
-npm run typecheck   # tsc --noEmit over the whole workspace
-npm test            # vitest, fully offline
-npm run preflight   # ask each provider what it is actually serving today
-```
-
-## Providers
-
-| Role | Provider | Model |
-|---|---|---|
-| Answers + vision | Anthropic | `claude-opus-5` (`claude-haiku-4-5` as the latency tier) |
-| Speech-to-text | Groq | `whisper-large-v3-turbo` — $0.04/hr, multilingual |
-| Overflow | Groq | `openai/gpt-oss-20b` — text only, for when Anthropic rate-limits |
-| Optional | Google | `gemini-3.7-flash` |
-
-Claude covers chat *and* vision natively, so screen frames need no second
-vendor. Groq is kept for ASR because Claude has no speech-to-text and nothing
-matches `whisper-large-v3-turbo` on price.
-
-**Every model ID and price lives in exactly one file**
-(`packages/core/src/llm/models.ts`). Groq decommissioned the entire Llama
-family on 2026-08-16 while their own quickstart still pasted the dead ID into
-sample code. `npm run preflight` asks each provider what it serves *today* and
-refuses to start if something we depend on has gone; a weekly CI canary does
-the same unattended.
-
-## API keys
-
-Keys are entered in the app's Settings screen and stored in **Windows DPAPI**
-via Electron `safeStorage`. They stay in the main process — never in the
-renderer, never on the phone, never in a file, never in this repo.
-
-`.env` is gitignored and `.env.example` carries names only. The repo was
-switched to **private** before the first push, because fixtures and session
-logs accumulate real interview audio. Keep it that way, and never commit a key
-or a recording regardless.
+Two things this settled: the phone is a real capture device (camera and mic
+both work on a LAN origin), and the frame-capture deadline must absorb camera
+warm-up (~2.3 s cold, portrait orientation, so downscaling clamps the *longer*
+edge). Reproduce with `spike/secure-context/` — see its README.
 
 ## Testing
 
 Everything runs offline with no phone, no second device, and no API spend.
+14 test files, 179 tests.
 
 - **`disableNetConnect()`** makes an unmocked request a hard test failure, so
   accidental spend is impossible.
@@ -168,6 +234,15 @@ Stated plainly because pretending otherwise is worse than admitting it:
    M0; a different phone or Android version may differ).
 3. AP isolation on a given Wi-Fi network.
 4. Real provider latency and streaming cadence under load.
+
+## API keys & privacy
+
+Keys live in **Windows DPAPI** via Electron `safeStorage`, main process only —
+never in the renderer, never on the phone, never in a file (after the optional
+one-time `keys.json` import), never in this repo. `.env` is gitignored and
+`.env.example` carries names only. The repo is **private** because fixtures
+and session logs accumulate real audio. Keep it that way, and never commit a
+key or a recording regardless.
 
 ## Scope
 
