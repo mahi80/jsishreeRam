@@ -123,18 +123,25 @@ async function startMic(): Promise<void> {
   await makeChannel('host_mic', stream);
 }
 
-function stopAll(): void {
-  for (const [name, ch] of active) {
-    for (const t of ch.stream.getTracks()) t.stop();
-    ch.node.disconnect();
-    void ch.ctx.close();
-    log(`${name} stopped`);
-  }
-  active.clear();
+function stopChannel(name: string): void {
+  const ch = active.get(name);
+  if (!ch) return;
+  for (const t of ch.stream.getTracks()) t.stop();
+  ch.node.disconnect();
+  void ch.ctx.close();
+  active.delete(name);
+  log(`${name} stopped`);
 }
+
+function stopAll(): void {
+  for (const name of [...active.keys()]) stopChannel(name);
+}
+
+let wanted: string[] = [];
 
 window.ic.onCaptureStart(async (channels: string[]) => {
   stopAll();
+  wanted = channels;
   for (const c of channels) {
     try {
       if (c === 'system_audio') await startSystemAudio();
@@ -145,7 +152,36 @@ window.ic.onCaptureStart(async (channels: string[]) => {
   }
 });
 
-window.ic.onCaptureStop(() => stopAll());
+window.ic.onCaptureStop(() => {
+  wanted = [];
+  stopAll();
+});
+
+/**
+ * Follow the DEFAULT OUTPUT device when it changes - e.g. AirPods (or any
+ * Bluetooth headset) connect or disconnect mid-session.
+ *
+ * A WASAPI loopback stream is bound to whatever device was default when it
+ * started. Without this, plugging in AirPods leaves the app capturing the
+ * now-silent laptop speakers, so the interviewer's audio vanishes. On a device
+ * change we restart system-audio capture so it re-binds to the new default.
+ *
+ * Debounced, because a single connect fires a burst of devicechange events.
+ */
+let deviceChangeTimer: number | null = null;
+navigator.mediaDevices?.addEventListener('devicechange', () => {
+  if (!wanted.includes('system_audio')) return;
+  if (deviceChangeTimer) clearTimeout(deviceChangeTimer);
+  deviceChangeTimer = window.setTimeout(async () => {
+    log('audio devices changed - re-binding system-audio capture (AirPods?)');
+    stopChannel('system_audio');
+    try {
+      await startSystemAudio();
+    } catch (e) {
+      log(`system-audio restart FAILED: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, 900);
+});
 
 /**
  * One-shot frame grab of a specific window.

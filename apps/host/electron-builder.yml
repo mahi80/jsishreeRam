@@ -1,0 +1,59 @@
+# Distributable Windows installer.
+#
+# Self-contained: everything the app needs is bundled into out/ by electron-vite
+# (the runtime deps are inlined into the main process), so this packages ONLY
+# out/** and needs nothing from node_modules. That is what makes it build cleanly
+# from a monorepo with no native compilation on any machine.
+#
+# UNSIGNED. Windows SmartScreen shows a one-time "Windows protected your PC ->
+# More info -> Run anyway". Code signing would need an OV/EV certificate on a
+# hardware token (~$200-400/yr); not worth it for this. Each user supplies their
+# OWN API keys in the app's Settings; no key is ever bundled.
+
+appId: dev.interviewcopilot.app
+productName: Interview Copilot
+copyright: ''
+# Pinned so electron-builder need not discover it through the hoisted monorepo
+# node_modules. Keep in step with the electron devDependency.
+electronVersion: 43.4.1
+
+directories:
+  output: ../../release
+  buildResources: build
+
+# Only the built output. node_modules is explicitly excluded because every
+# runtime dep is already bundled into out/main by electron-vite.
+files:
+  - out/**
+  - package.json
+  - '!node_modules/**'
+
+# The packaged app declares no runtime deps (all bundled), so electron-builder
+# has no monorepo dependency tree to resolve or collect.
+extraMetadata:
+  dependencies: {}
+
+# electron-vite already produced everything; do not let electron-builder try to
+# rebuild native modules (there are none) or re-collect the monorepo tree.
+npmRebuild: false
+buildDependenciesFromSource: false
+nodeGypRebuild: false
+
+asar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64 # Lunar Lake and every mainstream Windows laptop is x86-64.
+  # icon: build/icon.ico   # optional; a default is used if absent
+
+nsis:
+  oneClick: false
+  perMachine: false # per-user install -> no UAC elevation prompt
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Interview Copilot
+  # A tidy uninstaller entry.
+  artifactName: ${productName}-Setup-${version}.${ext}

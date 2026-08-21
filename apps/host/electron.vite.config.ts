@@ -6,12 +6,19 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const r = (p: string) => resolve(here, p);
 
 /**
- * The workspace packages are SOURCE, not published deps. They must be bundled
- * into the output - if externalizeDepsPlugin leaves them external, Electron
- * tries to import raw .ts at runtime and Node's strip-only type removal
- * rejects anything beyond plain annotations.
+ * BUNDLE these into the main process rather than leaving them as external
+ * node_modules. Two reasons:
+ *
+ *  1. @ic/core and @ic/protocol are TypeScript SOURCE; if externalised,
+ *     Electron would try to import raw .ts at runtime and fail.
+ *  2. For the distributable installer, bundling the pure-JS runtime deps
+ *     (@anthropic-ai/sdk, node-forge, qrcode, ws) means the packaged app needs
+ *     NOTHING from node_modules - sidestepping monorepo hoisting entirely and
+ *     keeping the installer self-contained with no native build on any target.
+ *
+ * Everything NOT listed here (electron, node built-ins) stays external.
  */
-const WORKSPACE = ['@ic/core', '@ic/protocol'];
+const BUNDLE = ['@ic/core', '@ic/protocol', '@anthropic-ai/sdk', 'node-forge', 'qrcode', 'ws'];
 
 const alias = {
   '@ic/protocol': r('../../packages/protocol/src/index.ts'),
@@ -26,7 +33,7 @@ const alias = {
  */
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin({ exclude: WORKSPACE })],
+    plugins: [externalizeDepsPlugin({ exclude: BUNDLE })],
     resolve: { alias },
     build: {
       // ESM so import.meta.dirname works. Electron 43 supports ESM main.
@@ -37,7 +44,7 @@ export default defineConfig({
     },
   },
   preload: {
-    plugins: [externalizeDepsPlugin({ exclude: WORKSPACE })],
+    plugins: [externalizeDepsPlugin({ exclude: BUNDLE })],
     build: {
       rollupOptions: {
         input: { index: r('src/preload/index.ts') },
