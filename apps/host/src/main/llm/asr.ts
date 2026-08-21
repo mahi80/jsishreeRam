@@ -13,7 +13,12 @@ import { ASR_MODELS, ENDPOINTS, asrCostUsd, pcmToWav, type AsrModelKey } from '@
 export interface TranscribeOptions {
   apiKey: string;
   model?: AsrModelKey;
-  /** ISO-639-1. Omit to auto-detect; naming it improves accuracy and latency. */
+  /**
+   * ISO-639-1 to FORCE a decoding language. Leave unset to auto-detect - which
+   * is required for English-only filtering, because forcing 'en' makes Whisper
+   * transcribe Portuguese/Hindi/etc AS mangled English rather than reporting
+   * the real language so it can be dropped.
+   */
   language?: string;
   /** Domain vocabulary. Whisper reliably mangles unprompted jargon. */
   prompt?: string;
@@ -25,6 +30,8 @@ export interface TranscribeResult {
   audioSeconds: number;
   costUsd: number;
   latencyMs: number;
+  /** Detected language (full lower-case name, e.g. "english"), when available. */
+  language?: string;
 }
 
 export class AsrError extends Error {
@@ -58,10 +65,14 @@ export async function transcribe(
   const form = new FormData();
   form.append('file', new Blob([wav as unknown as BlobPart], { type: 'audio/wav' }), 'audio.wav');
   form.append('model', model.id);
-  form.append('response_format', 'json');
+  // verbose_json so the response carries the DETECTED language, which is what
+  // lets a non-English utterance be dropped rather than mistranscribed.
+  form.append('response_format', 'verbose_json');
   // Whisper hallucinates fluent nonsense on silence; a low temperature and an
   // explicit prompt both reduce it.
   form.append('temperature', '0');
+  // Only force a language if the caller explicitly asked; English-only mode
+  // deliberately does NOT, so detection can run.
   if (opts.language) form.append('language', opts.language);
   if (opts.prompt) form.append('prompt', opts.prompt);
 
@@ -88,9 +99,10 @@ export async function transcribe(
     );
   }
 
-  const body = (await res.json()) as { text?: string };
+  const body = (await res.json()) as { text?: string; language?: string };
   return {
     text: (body.text ?? '').trim(),
+    ...(body.language ? { language: body.language.toLowerCase() } : {}),
     audioSeconds,
     costUsd: asrCostUsd(key, audioSeconds),
     latencyMs: Date.now() - t0,

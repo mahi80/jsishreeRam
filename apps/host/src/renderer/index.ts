@@ -75,6 +75,9 @@ $('saveProfile').addEventListener('click', () =>
 $('practice').addEventListener('change', (e) =>
   window.ic.setPractice((e.target as HTMLInputElement).checked),
 );
+$('englishOnly').addEventListener('change', (e) =>
+  window.ic.setEnglishOnly((e.target as HTMLInputElement).checked),
+);
 $('answerPref').addEventListener('change', (e) =>
   window.ic.setAnswerPref((e.target as HTMLSelectElement).value),
 );

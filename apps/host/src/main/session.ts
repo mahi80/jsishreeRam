@@ -79,6 +79,13 @@ interface ChannelState {
   pending: Map<string, Int16Array>;
 }
 
+/**
+ * What Whisper reports for English, across response formats. It uses the full
+ * lower-case name ("english"); the ISO codes are belt-and-braces in case a
+ * provider differs.
+ */
+const ENGLISH_LANGS = new Set(['english', 'en', 'en-us', 'en-gb']);
+
 export class Session {
   private readonly hub: Hub;
   private readonly secrets: SecretStore;
@@ -100,6 +107,8 @@ export class Session {
    * then does nothing, which is exactly how this surfaced in testing.
    */
   private practiceMode = false;
+  /** Drop any utterance Whisper detects as a language other than English. */
+  private englishOnly = true;
   /** Speed-vs-quality for answers. 'best' keeps the Claude opus/haiku breaker. */
   private answerPreference: AnswerPreference = 'best';
   /** desktopCapturer id, or null for "whichever screen the cursor is on". */
@@ -222,6 +231,15 @@ export class Session {
   setAnswerPreference(pref: AnswerPreference): void {
     this.answerPreference = pref;
     this.log(`answer speed: ${pref}`);
+  }
+
+  setEnglishOnly(on: boolean): void {
+    this.englishOnly = on;
+    this.log(`english-only transcription ${on ? 'ON - other languages are dropped' : 'off'}`);
+  }
+
+  get isEnglishOnly(): boolean {
+    return this.englishOnly;
   }
 
   get preference(): AnswerPreference {
@@ -347,12 +365,21 @@ export class Session {
         // Without this, domain jargon comes back plausibly wrong and
         // confidently spelled: "LangGraph" -> "Langrath".
         prompt: this.asrPrompt,
-        language: 'en',
+        // Deliberately NOT forcing language: English-only mode needs Whisper to
+        // DETECT the language so a non-English utterance can be dropped rather
+        // than mistranscribed into English-ish garbage.
       });
       this.ledger.asrRequests++;
       this.ledger.asrUsd += result.costUsd;
       this.ledger.billedAudioSeconds += chunk.billedMs / 1000;
       this.ledger.actualAudioSeconds += result.audioSeconds;
+
+      // English-only: drop anything Whisper detected as another language. This
+      // is what stops background Portuguese/Hindi/TV speech reaching the phone.
+      if (this.englishOnly && result.language && !ENGLISH_LANGS.has(result.language)) {
+        this.log(`dropped non-English audio (detected ${result.language}): "${result.text.slice(0, 40)}"`);
+        return;
+      }
 
       // Fix known-mangled jargon deterministically. The prompt only biases
 
