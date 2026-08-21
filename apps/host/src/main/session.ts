@@ -15,6 +15,7 @@ import {
   correctTranscript,
   chooseAnswerModel,
   classifyKind,
+  stripLeadingPleasantry,
   modelKeyForTier,
   shouldInjectPriorAnswer,
   CHAT_MODELS,
@@ -183,6 +184,11 @@ export class Session {
     this.gate.reset();
     this.applyGate();
     this.asrPrompt = buildAsrPrompt(this.profile);
+    // A fresh session must not carry the previous one's answer as follow-up
+    // context - the transcript was just cleared, so this would leak across
+    // interviews.
+    this.lastAnswerQuick = null;
+    this.lastAnswerAtMs = 0;
 
     this.channels.clear();
     for (const source of channels) {
@@ -470,7 +476,9 @@ export class Session {
       });
       return;
     }
-    void this.answer(q, 'manual', undefined, classifyKind(q).kind);
+    // Classify on the greeting-stripped text so the manual/phone path matches
+    // the turn-gate path (which classifies after stripLeadingPleasantry).
+    void this.answer(q, 'manual', undefined, classifyKind(stripLeadingPleasantry(q)).kind);
   }
 
   /**

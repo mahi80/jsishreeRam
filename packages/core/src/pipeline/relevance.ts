@@ -54,11 +54,12 @@ const RULES: Rule[] = [
   { reason: 'pleasantry', re: /^\s*(i'?m|i\s+am)\s+(good|fine|well|great|doing\s+(well|good|fine))\b/i },
   { reason: 'pleasantry', re: /\b(hope|hoping)\s+you('?re|\s+are)\s+(well|doing\s+well|good)\b/i },
   { reason: 'pleasantry', re: /\b(the\s+)?(weather|traffic|rain|heat)\b.*\b(today|out\s+there|terrible|nice|lovely)\b/i },
-  // Rhetorical checks the speaker is not actually asking you to answer. Kept
-  // tight so "does this approach make sense for large inputs?" (a real question,
-  // words between the verb and "make sense") still fires.
-  { reason: 'pleasantry', re: /\b(does|did|would)\s+(that|this|it)\s+make\s+sense\b/i },
-  { reason: 'pleasantry', re: /\byou\s+know\s+what\s+i\s+mean\b/i },
+  // Rhetorical checks the speaker is not actually asking you to answer. Anchored
+  // to the END so only the trailing tag form is caught: "..., does that make
+  // sense?" is rhetorical, but "would it make sense to shard by tenant?" (a real
+  // design question, "make sense" mid-sentence) still fires.
+  { reason: 'pleasantry', re: /\b(does|did|would)\s+(that|this|it)\s+make\s+sense\s*\??$/i },
+  { reason: 'pleasantry', re: /\byou\s+know\s+what\s+i\s+mean\s*\??$/i },
 
   // --- audio/video logistics ----------------------------------------------
   // "able to" slips between the verb and the object: "are you ABLE TO hear me".

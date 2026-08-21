@@ -88,3 +88,25 @@ describe('classifyKind precedence & edges', () => {
     expect(k('   ')).toBe('general');
   });
 });
+
+describe('classifyKind review-fix edges', () => {
+  it('everyday "function"/"array"/"string" are not forced to coding', () => {
+    expect(k("what's the function of a load balancer?")).not.toBe('coding');
+    expect(k('we had a string of outages last quarter')).not.toBe('coding');
+  });
+  it('"what are you..." opinion questions are general, not factual', () => {
+    expect(k('what are you looking for in this role?')).toBe('general');
+    expect(k('what are you working on these days?')).toBe('general');
+  });
+  it('"how does X work" stays factual even for design/coding subjects', () => {
+    expect(k('how does sharding work?')).toBe('factual');
+    expect(k('how does a hash table work?')).toBe('factual');
+    expect(k('how does OAuth work?')).toBe('factual');
+  });
+  it('a short question with a real coding signal beats the follow-up lead', () => {
+    expect(k('why use a linked list?')).toBe('coding');
+  });
+  it('a typographic apostrophe still classifies', () => {
+    expect(k('what’s the difference between TCP and UDP?')).toBe('factual');
+  });
+});

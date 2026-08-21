@@ -48,26 +48,35 @@ const FOLLOWUP_MAX_WORDS = 6;
 const BEHAVIORAL_LEAD =
   /\b(tell\s+me\s+about\s+(a\s+time|yourself)|describe\s+a\s+(time|situation|scenario|project)|have\s+you\s+ever|give\s+(me|us)\s+an\s+example\s+of\s+a\s+time|how\s+did\s+you\s+(handle|deal\s+with|approach|manage)|walk\s+me\s+through\s+(a\s+)?(time|project|situation)|a\s+time\s+(when|where)\s+you|when\s+have\s+you)\b/i;
 
-/** Verbs that almost always mean "write code", not "architect a system". */
-const CODING_VERB = /^\s*(implement|write|code|debug|solve|reverse|invert|traverse|sort|compute|calculate)\b/i;
+/** Verbs that almost always mean "write code". "sort" excludes the hedge "sort of". */
+const CODING_VERB = /^\s*(implement|write|code|debug|solve|reverse|invert|traverse|sort(?!\s+of\b)|compute|calculate)\b/i;
 
-/**
- * Verbs that almost always mean "design a system". "build" lives here, but a
- * coding hint ("build a function") still wins because coding is checked first.
- */
+/** Verbs that almost always mean "design a system". */
 const DESIGN_VERB = /^\s*(design|architect|build|model|diagram|scale)\b/i;
 
-// Bare "stack"/"queue" are deliberately absent - they mean data structures in a
-// coding question but message/job queues in a design one, so they mislabel more
-// than they help; a real coding-queue question carries a verb ("implement a queue").
+// Bare "stack/queue/array/string/function" are deliberately absent - each has a
+// common non-coding sense ("a string of outages", "the function of a load
+// balancer"). A real coding question carries a verb or a specific hint; the
+// function forms below require an article or a relative pronoun.
 const CODING_HINT =
-  /\b(algorithm|complexit(y|ies)|big[-\s]?o|o\s*\(|time\s+and\s+space|linked\s+list|binary\s+(tree|search)|\barray\b|\bstring\b|hash\s?map|hash\s?table|recursion|dynamic\s+programming|two\s+pointers?|sliding\s+window|palindrome|fibonacci|lru\s+cache|\bfunction\b|given\s+an?\s+(array|string|list|tree|matrix|graph|integer|number))\b/i;
+  /\b(algorithm|complexit(y|ies)|big[-\s]?o|o\s*\(|time\s+and\s+space|linked\s+list|binary\s+(tree|search)|hash\s?map|hash\s?table|recursion|dynamic\s+programming|two\s+pointers?|sliding\s+window|palindrome|fibonacci|lru\s+cache|(a|an)\s+function\b|function\s+(that|to|which)\b|given\s+an?\s+(array|string|list|tree|matrix|graph|integer|number))\b/i;
 
+// The numeric scale clause requires a k/m suffix or 4+ digits so a casual small
+// count ("3 documents") does not read as a scaling requirement.
 const DESIGN_HINT =
-  /\b(architect(ure)?|scalab(le|ility)|distributed|micro\s?service|high\s+availability|throughput|sharding|shard|partition|replicat(e|ion)|load\s+balanc|data\s+model|schema|database\s+design|caching\s+layer|message\s+queue|event[-\s]driven|api\s+design|rate\s+limit|fault\s+toleran|(billion|million|thousand|\d+\s*[km]?)\s+(users|requests|documents|records|qps|rps)|design\s+a\s+system)\b/i;
+  /\b(architect(ure)?|scalab(le|ility)|distributed|micro\s?service|high\s+availability|throughput|sharding|shard|partition|replicat(e|ion)|load\s+balanc|data\s+model|schema|database\s+design|caching\s+layer|message\s+queue|event[-\s]driven|api\s+design|rate\s+limit|fault\s+toleran|(billion|million|thousand|\d+\s*[km]\b|\d{4,})\s+(users|requests|documents|records|qps|rps)|design\s+a\s+system)\b/i;
 
-const FACTUAL_LEAD =
-  /^\s*(what('?s|\s+(is|are))\s+(?!your\b|my\b|our\b|the\s+best\b|a\s+good\b)|define\b|what\s+does\b[\s\S]*\bmean\b|(the\s+)?difference\s+between\b|how\s+does\b[\s\S]*\bwork\b|when\s+(should|would)\s+(you|i|we)\s+use\b)/i;
+/** Strong definitional patterns - factual even when X is a design/coding term. */
+const FACTUAL_DEFN =
+  /\bdefine\b|(the\s+)?difference\s+between\b|how\s+does\b[\s\S]*\bwork\b|what\s+does\b[\s\S]*\bmean\b|when\s+(should|would)\s+(you|i|we)\s+use\b/i;
+
+/**
+ * Generic "what is/are X". Kept AFTER coding so "what is the time complexity"
+ * stays coding, and excludes possessives/subject pronouns so "what are you
+ * looking for?" is an open-ended question, not a definition.
+ */
+const FACTUAL_WHATIS =
+  /^\s*what('?s|\s+(is|are))\s+(?!your\b|my\b|our\b|you\b|we\b|i\b|the\s+best\b|a\s+good\b)/i;
 
 export type QuestionKind =
   | 'coding'
@@ -81,26 +90,27 @@ export type QuestionKind =
  * Classify a (already greeting-stripped) question. Pure and precedence-ordered:
  * the first matching rule wins and records why. Never throws; unknown shapes
  * fall through to `general`, which the prompt layer treats as the safe default.
+ *
+ * Content kinds (behavioral/coding/design/definitional) are decided BEFORE a
+ * short follow-up lead, so a self-contained "why use a linked list?" is coding,
+ * not a follow-up.
  */
 export function classifyKind(text: string): { kind: QuestionKind; reasons: string[] } {
-  const t = text.trim();
+  // Normalise a typographic apostrophe (mobile autocorrect / some ASR) so the
+  // "what's" contraction matches.
+  const t = text.trim().replace(/[’]/g, "'");
   const words = t.split(/\s+/).filter(Boolean);
 
-  // 1. Short follow-up ("why?", "what about at scale?"). Recency (is there a
-  //    prior answer to attach?) is decided by the caller, not here.
+  if (BEHAVIORAL_LEAD.test(t)) return { kind: 'behavioral', reasons: ['behavioral lead'] };
+  // Definitional questions ("how does sharding work?") are factual even when the
+  // subject is a design/coding term, so this runs before coding/design.
+  if (FACTUAL_DEFN.test(t)) return { kind: 'factual', reasons: ['definitional'] };
+  if (CODING_VERB.test(t) || CODING_HINT.test(t)) return { kind: 'coding', reasons: ['coding signal'] };
+  if (DESIGN_VERB.test(t) || DESIGN_HINT.test(t)) return { kind: 'system_design', reasons: ['design signal'] };
+  // A short clause opening with a follow-up word AND no content signal above.
   if (words.length <= FOLLOWUP_MAX_WORDS && FOLLOWUP_LEAD.test(t)) {
     return { kind: 'follow_up', reasons: ['follow-up lead'] };
   }
-  // 2. Behavioral ("tell me about a time..."). Checked before coding/design so
-  //    "tell me about a time you built a cache" stays behavioral.
-  if (BEHAVIORAL_LEAD.test(t)) return { kind: 'behavioral', reasons: ['behavioral lead'] };
-  // 3. Coding (write-code verb, or a concrete algorithmic hint). Before design,
-  //    so "implement a rate limiter that scales to 1M users" is coding.
-  if (CODING_VERB.test(t) || CODING_HINT.test(t)) return { kind: 'coding', reasons: ['coding signal'] };
-  // 4. System design.
-  if (DESIGN_VERB.test(t) || DESIGN_HINT.test(t)) return { kind: 'system_design', reasons: ['design signal'] };
-  // 5. Factual / definitional.
-  if (FACTUAL_LEAD.test(t)) return { kind: 'factual', reasons: ['factual lead'] };
-  // 6. Everything else (open-ended experience/opinion) uses the general prompt.
+  if (FACTUAL_WHATIS.test(t)) return { kind: 'factual', reasons: ['factual lead'] };
   return { kind: 'general', reasons: ['general'] };
 }

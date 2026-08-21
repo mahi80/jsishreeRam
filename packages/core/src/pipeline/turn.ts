@@ -58,7 +58,9 @@ export interface PendingTurn {
 }
 
 export function scoreQuestion(text: string): TurnDecision {
-  const raw = text.trim();
+  // Normalise a typographic apostrophe so the relevance/filler/classification
+  // patterns (how's, let's, what's) match text from mobile autocorrect or ASR.
+  const raw = text.trim().replace(/[’]/g, "'");
 
   // ORDER MATTERS. Relevance is judged on the ORIGINAL text, because the
   // greeting is precisely what the small-talk rules key on - strip it first

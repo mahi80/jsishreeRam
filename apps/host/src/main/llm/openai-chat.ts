@@ -119,6 +119,8 @@ export async function generateAnswerOpenAiCompat(
   let full = '';
   let promptTokens = 0;
   let completionTokens = 0;
+  let finishReason: string | undefined;
+  let refusalText = '';
 
   handlers.onStart?.({ model: model.id });
 
@@ -165,7 +167,7 @@ export async function generateAnswerOpenAiCompat(
         if (payload === '[DONE]') continue;
 
         let json: {
-          choices?: { delta?: { content?: string }; finish_reason?: string }[];
+          choices?: { delta?: { content?: string; refusal?: string }; finish_reason?: string }[];
           usage?: { prompt_tokens?: number; completion_tokens?: number };
         };
         try {
@@ -178,7 +180,13 @@ export async function generateAnswerOpenAiCompat(
           promptTokens = json.usage.prompt_tokens ?? promptTokens;
           completionTokens = json.usage.completion_tokens ?? completionTokens;
         }
-        const text = json.choices?.[0]?.delta?.content;
+        const choice = json.choices?.[0];
+        // A structured refusal (content_filter, or the `refusal` field) must be
+        // surfaced, not stored/rendered as if it were a real answer - the
+        // Anthropic path checks stop_reason for the same reason.
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+        if (typeof choice?.delta?.refusal === 'string') refusalText += choice.delta.refusal;
+        const text = choice?.delta?.content;
         if (text) {
           if (ttftMs < 0) {
             ttftMs = Date.now() - t0;
@@ -207,7 +215,7 @@ export async function generateAnswerOpenAiCompat(
     promptTokens,
     completionTokens,
     costUsd: chatCostUsd(req.modelKey, promptTokens, completionTokens),
-    refused: false,
+    refused: finishReason === 'content_filter' || refusalText.length > 0,
     text: full,
   };
 }

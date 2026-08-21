@@ -76,6 +76,13 @@ describe('rhetorical checks are rejected', () => {
   it('still fires a real question that merely contains "make sense"', () => {
     expect(fires('Does this approach make sense for very large inputs?')).toBe(true);
   });
+  it('still fires genuine "would/does it make sense to X" design questions', () => {
+    expect(fires('Would it make sense to shard by tenant?')).toBe(true);
+    expect(fires('Does it make sense to cache the embeddings?')).toBe(true);
+  });
+  it('still fires a question that merely contains "you know what I mean"', () => {
+    expect(fires('Do you know what I mean by idempotent here?')).toBe(true);
+  });
 });
 
 describe('real questions still fire', () => {
