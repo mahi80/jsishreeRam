@@ -22,6 +22,30 @@ LOCALAPPDATA/APPDATA/ProgramFiles/etc. in the allow-list (still no provider API 
 this machine: a pymanager-managed Python 3.14.7 now exists alongside the global one — harmless, but
 that download was the one-time cause of the first slow test run.
 
+- `e8c4217` — **probe interpreters in the temp dir.** A runtime probe is not
+  side-effect-free: `py -3 --version` with no `LOCALAPPDATA` downloaded a managed Python and wrote
+  it **relative to the cwd**, dropping a 168 MB `Python/` tree into the repo root. Removed the tree
+  (it was orphaned — not in `py list`, not on PATH; the real pymanager root is `%LOCALAPPDATA%\Python`)
+  and pinned the probe's cwd.
+- `bfb98b6` — **four defects fixed, found by a 25-agent adversarial Opus review** of `aca0878` +
+  `45c207d` (six findings survived refutation; two were the same defect seen from both ends):
+  1. **`verdictFromRun` trusted the exit code alone** — a green "✓ tests passed" badge on code whose
+     tests failed. Verified by actually running the shapes: a harness that catches its own
+     `AssertionError` and prints `FAILED:`, a `.catch(console.error)` promise chain, and pytest-style
+     `def test_x()` never called — **all exit 0**. Now the `ALL TESTS PASSED` sentinel is required.
+     This was the whole feature's credibility; it would have shipped lying.
+  2. **Voice ask matched `host_mic` too** (`!== 'system_audio'`). The laptop mic ships enabled, so
+     both mics transcribed the same sentence and the question was sent **doubled and interleaved**.
+     Now `=== 'device_mic'`.
+  3. **The verify badge could strand on amber forever** — every abort path returned bare and the
+     phone's `skipped` case was a no-op. Triggers: the next question superseding a repair, and *any
+     machine without Python* (the prompt's default language).
+  4. **`answerModelForTurn` forced Opus without checking `hasKey`** — a Groq-only or OpenAI-only
+     operator got "no anthropic API key configured" and **no answer at all** on every coding and
+     screenshot turn. Every existing test passed `hasKey: all`, which is why it shipped.
+
+  Now 279 tests (5 new regression tests, one per defect).
+
 **NOT yet live-tested on the phone:** the full badge flow (screenshot a LeetCode problem → Opus
 answer → badge `running tests…` → `✓ tests passed`, or `✓ fixed & re-verified`; toggle the desktop
 checkbox OFF → nothing runs). Hard-refresh the phone after the PWA rebuild. That live pass is the
