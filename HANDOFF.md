@@ -46,6 +46,31 @@ that download was the one-time cause of the first slow test run.
 
   Now 279 tests (5 new regression tests, one per defect).
 
+- `7690a20` — **accuracy tier.** The owner's priority is correctness over cost. The find: coding and
+  system-design answers ran at effort `medium`, **below the API default of `high`** — the most
+  accuracy-critical path was the least-reasoned. Now `xhigh`, and `max` under a new **"Most accurate"**
+  answer-speed option that routes to **Claude Fable 5** (`claude-accuracy`, `optional: true` because
+  Fable 5 needs 30-day retention). Coupled changes that were mandatory, not optional:
+  - `maxTokensForKind` coding/design 8192 → 32768, because adaptive thinking is drawn from the SAME
+    budget — raising effort alone would have truncated programs mid-line.
+  - **New `maxTokensFor(modelKey, kind)` clamps to each model's own output ceiling** (now a required
+    `maxOutputTokens` field). Caught before commit: the OpenAI-compatible path serves BOTH OpenAI and
+    Groq, and gpt-4o/gpt-4o-mini cap at 16384, so an unforced coding or system-design turn would have
+    sent 32768 and got a 400 — no answer at all.
+  - `generateAnswer` gained `fallbackModelKey`: one retry on another model when the first is
+    unreachable (4xx, before any token). A zero-retention org picking "accurate" gets Opus, not an error.
+
+  A 17-agent adversarial Opus review of this change found two more, fixed in the same commit:
+  **system_design was raised to `xhigh` but still fed the latency breaker**, so two design questions
+  downgraded the session to Haiku (a turn we deliberately slow down no longer votes on tier health);
+  and **a truncated answer was reported `complete` then silently `skipped`** by verification, since its
+  code fence is unterminated — the protocol now carries `truncated`, the phone shows a warning, and
+  verification reports `failed`. Now 292 tests.
+
+  **Note on the review pattern:** two rounds of adversarial Opus review have now caught 6 real defects
+  across this work, several of which would only have shown up mid-interview. Worth repeating on any
+  change to the answer path.
+
 **NOT yet live-tested on the phone:** the full badge flow (screenshot a LeetCode problem → Opus
 answer → badge `running tests…` → `✓ tests passed`, or `✓ fixed & re-verified`; toggle the desktop
 checkbox OFF → nothing runs). Hard-refresh the phone after the PWA rebuild. That live pass is the
