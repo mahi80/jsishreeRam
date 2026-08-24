@@ -71,6 +71,30 @@ that download was the one-time cause of the first slow test run.
   across this work, several of which would only have shown up mid-interview. Worth repeating on any
   change to the answer path.
 
+- `412c224` — **nine defects fixed, from a 25-agent hunt over the WHOLE live path** (not just recent
+  changes). The two worst were long-standing, not new:
+  1. **`stop()` stranded `inFlightProtected`** — stop during a screenshot answer, then start the real
+     interview, and *every* turn-gate answer is silently skipped for the life of the process. Captions
+     keep scrolling so it looks alive. This is the one most likely to have ruined a real interview.
+  2. **The pairing QR points at a dead address after any network change** — the listeners and cert SANs
+     are pinned at startup, the QR is built live. Switching to the venue Wi-Fi or a phone hotspot gave
+     ERR_CONNECTION_REFUSED with no explanation. Now rebinds, but **not** while a session/device is
+     live (dropping the phone mid-interview is worse than a stale QR).
+  3. Save with an empty key field hit the store's DELETE path (save twice = key gone, silent for Groq);
+     saves now confirm and the dead per-provider badges are wired.
+  4. `best` (the default, not persisted) returned an Anthropic-only model without checking `hasKey`.
+  5+7. The phone never finalized an in-flight bubble: a reconnect spliced the missing middle out of an
+     answer with no marker, and a supersede left a bubble pulsing "Thinking…" forever. One
+     `retireCurrent()` helper.
+  6. A system-audio bind failure only hit the desktop log — the phone kept showing a red recording bar
+     while the interviewer went untranscribed. Channel up/down now flows over IPC into consent.
+  8. `onChunk` had no session guard, so `stop()`'s flush landed the previous interview's speech in the
+     NEXT session — captioned, added to the transcript, and answered by the new turn gate.
+  9. The phone renders the first fenced block; the host verifies the first *runnable* one. A passing
+     badge could sit over code that never ran.
+
+  Now 294 tests.
+
 **NOT yet live-tested on the phone:** the full badge flow (screenshot a LeetCode problem → Opus
 answer → badge `running tests…` → `✓ tests passed`, or `✓ fixed & re-verified`; toggle the desktop
 checkbox OFF → nothing runs). Hard-refresh the phone after the PWA rebuild. That live pass is the
