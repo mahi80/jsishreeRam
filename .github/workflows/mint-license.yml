@@ -69,3 +69,18 @@ jobs:
             echo "| Locked to | ${MACHINE_ID:-first machine to activate} |"
             echo "| Note | $NOTE |"
           } >> "$GITHUB_STEP_SUMMARY"
+          # Also write the key to a file. GitHub does NOT expose step summaries
+          # through any API, so without this the only way to read a minted key
+          # is to open the run page in a browser - which makes minting from a
+          # script or the CLI impossible.
+          printf '%s\n' "$key" > "$RUNNER_TEMP/licence-key.txt"
+
+      - name: Upload the key for CLI retrieval
+        uses: actions/upload-artifact@v4
+        with:
+          name: licence-key
+          path: ${{ runner.temp }}/licence-key.txt
+          # Short retention: this is a credential, not a build output. Read it
+          # with: gh run download <run-id> -n licence-key
+          retention-days: 1
+          if-no-files-found: error
