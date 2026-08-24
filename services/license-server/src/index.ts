@@ -7,6 +7,7 @@
  *   POST /activate  { licenseKey, fingerprint }  -> { receipt, plan }
  *   POST /mint      (admin)  { plan?, note?, expDays? } -> { licenseKey, ... }
  *   POST /revoke    (admin)  { licenseKey } -> { ok }
+ *   GET  /list      (admin)  ?cursor= -> { keys, cursor, listComplete }
  *   GET  /health    -> { ok }
  *
  * The private Ed25519 key lives ONLY here, as the SIGNING_KEY_PKCS8 secret; the
@@ -50,6 +51,7 @@ export default {
       if (req.method === 'POST' && url.pathname === '/activate') return activate(req, env);
       if (req.method === 'POST' && url.pathname === '/mint') return mint(req, env);
       if (req.method === 'POST' && url.pathname === '/revoke') return revoke(req, env);
+      if (req.method === 'GET' && url.pathname === '/list') return list(req, env);
       return json({ error: 'not-found' }, 404);
     } catch (e) {
       // Log server-side only; never echo internal exception text to callers.
@@ -134,6 +136,68 @@ async function mint(req: Request, env: Env): Promise<Response> {
   };
   await env.LICENSES.put(licenseKey, JSON.stringify(rec));
   return json({ licenseKey, plan, expDays, note, boundTo: machineId || null });
+}
+
+/**
+ * The ledger. Without this there is no way to answer "which keys have I issued,
+ * who has them, and are they live" - the only record was the note typed into a
+ * GitHub Actions run, and the key itself was never stored anywhere you could
+ * look it up.
+ *
+ * Read-only, admin-authed, and paginated because KV list returns at most 1000
+ * names per call. Each name then costs one KV read to fetch its record, so a
+ * full page is ~1000 reads against a 100k/day free-tier budget.
+ */
+async function list(req: Request, env: Env): Promise<Response> {
+  if (!authorized(req, env)) return json({ error: 'unauthorized' }, 401);
+
+  const cursor = str(new URL(req.url).searchParams.get('cursor') ?? '');
+  const page = await env.LICENSES.list(cursor ? { cursor } : {});
+
+  const now = Date.now();
+  const keys = [];
+  for (const entry of page.keys) {
+    const raw = await env.LICENSES.get(entry.name);
+    if (!raw) continue; // expired or deleted between list and get
+    let rec: LicenseRecord;
+    try {
+      rec = JSON.parse(raw) as LicenseRecord;
+    } catch {
+      continue; // not one of ours; never let a bad record break the listing
+    }
+    // Expiry runs from first activation, so an unactivated key has not started
+    // its term and cannot be expired yet.
+    const expiresAt = rec.activatedAt && rec.expDays > 0 ? rec.activatedAt + rec.expDays * 86_400_000 : null;
+    keys.push({
+      licenseKey: entry.name,
+      note: rec.note,
+      plan: rec.plan,
+      createdAt: rec.createdAt,
+      activatedAt: rec.activatedAt,
+      expDays: rec.expDays,
+      expiresAt,
+      revoked: rec.revoked,
+      boundTo: rec.fingerprint,
+      status: rec.revoked
+        ? 'revoked'
+        : !rec.activatedAt
+          ? 'unused'
+          : expiresAt && now > expiresAt
+            ? 'expired'
+            : 'active',
+    });
+  }
+  keys.sort((a, b) => b.createdAt - a.createdAt);
+
+  // KV's list_complete tells you whether another page exists; pass the cursor
+  // back as ?cursor= to continue.
+  const complete = (page as { list_complete?: boolean }).list_complete ?? true;
+  return json({
+    keys,
+    count: keys.length,
+    listComplete: complete,
+    cursor: complete ? null : ((page as { cursor?: string }).cursor ?? null),
+  });
 }
 
 async function revoke(req: Request, env: Env): Promise<Response> {

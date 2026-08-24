@@ -42,3 +42,6 @@ Thumbs.db
 
 # tsc incremental artefacts
 *.tsbuildinfo
+
+# wrangler local dev state (local KV, caches) - never commit
+.wrangler/
