@@ -5,9 +5,10 @@ import {
   buildUserMessage,
   chatCostUsd,
   effortForKind,
-  maxTokensForKind,
+  maxTokensFor,
   modelKeyForTier,
   selectPrompt,
+  type AnswerPreference,
   type ChatModelKey,
   type QuestionKind,
   type SectionDelta,
@@ -50,6 +51,15 @@ export interface AnswerRequest {
   voiceAsk?: boolean | undefined;
   /** A verification run failed: ask for a corrected program given the output. */
   repair?: { previousProgram: string; output: string } | undefined;
+  /**
+   * Model to retry with, once, if `modelKey` turns out to be unreachable for
+   * THIS key. Fable 5 needs 30-day data retention, so an org on zero retention
+   * gets a 4xx for it - and a candidate mid-interview must get an Opus answer,
+   * not an error bubble. Only ever used before the first token.
+   */
+  fallbackModelKey?: ChatModelKey | undefined;
+  /** The operator's speed/quality choice, which sets reasoning effort. */
+  preference?: AnswerPreference | undefined;
   signal?: AbortSignal;
 }
 
@@ -142,11 +152,11 @@ export async function generateAnswer(
     const stream = client.messages.stream(
       {
         model: model.id,
-        max_tokens: maxTokensForKind(req.kind ?? 'general'),
+        max_tokens: maxTokensFor(modelKey, req.kind ?? 'general'),
         system,
         // Adaptive is the only on-mode; budget_tokens is a 400 on this model.
         thinking: { type: 'adaptive' },
-        output_config: { effort: effortForKind(req.kind ?? 'general') },
+        output_config: { effort: effortForKind(req.kind ?? 'general', req.preference) },
         messages: [{ role: 'user', content }],
       },
       { signal: req.signal },
@@ -165,12 +175,25 @@ export async function generateAnswer(
     for (const d of parser.end()) handlers.onDelta?.(d);
     final = await stream.finalMessage();
   } catch (e) {
-    if (e instanceof Anthropic.APIError) {
-      throw new AnswerError(
-        e.message,
-        e.status ?? 0,
-        e.status === 429 || (e.status ?? 0) >= 500,
+    // This key cannot reach this model (not entitled, retention policy, gone).
+    // Retry once on the fallback, but ONLY before the first token: after that
+    // the phone is already rendering and a second stream would interleave.
+    const status = e instanceof Anthropic.APIError ? (e.status ?? 0) : 0;
+    const unreachable = status === 400 || status === 403 || status === 404;
+    if (
+      unreachable &&
+      ttftMs < 0 &&
+      req.fallbackModelKey &&
+      req.fallbackModelKey !== modelKey &&
+      !req.signal?.aborted
+    ) {
+      return generateAnswer(
+        { ...req, modelKey: req.fallbackModelKey, fallbackModelKey: undefined },
+        handlers,
       );
+    }
+    if (e instanceof Anthropic.APIError) {
+      throw new AnswerError(e.message, status, status === 429 || status >= 500);
     }
     throw new AnswerError(e instanceof Error ? e.message : String(e), 0, true);
   }

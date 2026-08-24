@@ -4,7 +4,7 @@ import {
   ENDPOINTS,
   buildUserMessage,
   chatCostUsd,
-  maxTokensForKind,
+  maxTokensFor,
   selectPrompt,
   type ChatModelKey,
   type QuestionKind,
@@ -111,7 +111,7 @@ export async function generateAnswerOpenAiCompat(
     stream: true,
     // Ask the API to meter usage on the final streamed chunk.
     stream_options: { include_usage: true },
-    max_tokens: maxTokensForKind(req.kind ?? 'general'),
+    max_tokens: maxTokensFor(req.modelKey, req.kind ?? 'general'),
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: userContent },

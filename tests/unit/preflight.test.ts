@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { preflight, CHAT_MODELS, ASR_MODELS } from '@ic/core';
 import { useMockNet, json } from '../support/mock-net.ts';
 
-const LIVE_ANTHROPIC = [CHAT_MODELS['claude-primary'].id, CHAT_MODELS['claude-fast'].id];
+// Every Anthropic model in the registry, so the baseline is "nothing missing".
+// 'claude-accuracy' (Fable 5) is optional, but it still shows up in `missing`
+// when absent, which is exactly what the optional-gap test below asserts on.
+const LIVE_ANTHROPIC = [
+  CHAT_MODELS['claude-primary'].id,
+  CHAT_MODELS['claude-fast'].id,
+  CHAT_MODELS['claude-accuracy'].id,
+];
 // Every REQUIRED Groq model the registry now depends on, or preflight flags a gap.
 const LIVE_GROQ = [
   CHAT_MODELS['groq-fast'].id,

@@ -226,6 +226,13 @@ export const AnswerEnd = z.object({
   reason: z.enum(['complete', 'superseded', 'error', 'rate_limited', 'budget_exceeded']),
   /** Populated on 'error' and 'rate_limited' so the phone can say something useful. */
   detail: z.string().max(256).optional(),
+  /**
+   * The model hit the token limit mid-answer. The reason is still 'complete' -
+   * text did arrive - but what arrived is CUT OFF, and for a coding answer that
+   * means an unterminated code block the phone would otherwise render as a
+   * finished program. Additive; old phones ignore it.
+   */
+  truncated: z.boolean().optional(),
   usage: z
     .object({
       promptTokens: z.number().int().nonnegative(),

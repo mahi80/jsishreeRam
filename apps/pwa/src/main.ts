@@ -414,6 +414,15 @@ function handle(msg: ServerMsg): void {
         current.root.remove();
         answersById.delete(msg.answerId);
       }
+      // Cut off at the token limit. The text that arrived looks finished - the
+      // code fence renderer tolerates an unterminated block on purpose - so say
+      // so explicitly, or a half-written program reads as a complete one.
+      if (msg.truncated && current.sawDelta) {
+        const warn = document.createElement('div');
+        warn.className = 'truncated';
+        warn.textContent = msg.detail ?? 'Cut off at the token limit — this answer is incomplete.';
+        current.root.appendChild(warn);
+      }
       current = null;
       break;
     }

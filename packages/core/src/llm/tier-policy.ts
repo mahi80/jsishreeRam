@@ -189,10 +189,26 @@ export function answerModelForTurn(args: {
     (args.needsVision || args.kind === 'coding') &&
     args.hasKey('anthropic')
   ) {
-    return { modelKey: 'claude-primary', usedBreaker: false };
+    // Honour an explicit 'accurate' choice here too. Without this the forced
+    // branch would pin coding turns to Opus and the operator's accuracy
+    // preference would apply to everything EXCEPT the answers they most wanted
+    // it for.
+    const modelKey: ChatModelKey =
+      args.preference === 'accurate' ? 'claude-accuracy' : 'claude-primary';
+    return { modelKey, usedBreaker: false };
   }
   if (args.preference === 'best') {
-    return { modelKey: modelKeyForTier(args.tier, args.needsVision), usedBreaker: true };
+    // A turn we deliberately slowed down is not evidence that the primary tier
+    // is slow. Coding and system design run at 'xhigh'/'max' effort by choice
+    // (see effortForKind), and thinking lands inside the measured TTFT - so
+    // feeding them to the breaker makes two hard questions in a row downgrade
+    // the whole session to Haiku, on exactly the questions that most need the
+    // better model. Only ordinary-effort turns get a vote.
+    const deliberatelySlow = args.kind === 'coding' || args.kind === 'system_design';
+    return {
+      modelKey: modelKeyForTier(args.tier, args.needsVision),
+      usedBreaker: !deliberatelySlow,
+    };
   }
   return {
     modelKey: chooseAnswerModel(args.preference, args.needsVision, args.hasKey),

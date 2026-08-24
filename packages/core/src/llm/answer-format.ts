@@ -16,6 +16,7 @@
  */
 
 import type { QuestionKind } from '../pipeline/question-kind.ts';
+import { CHAT_MODELS, type AnswerPreference, type ChatModelKey } from './models.ts';
 
 export const SECTIONS = ['quick', 'points', 'code', 'detail'] as const;
 export type Section = (typeof SECTIONS)[number];
@@ -363,17 +364,33 @@ export function shouldInjectPriorAnswer(
   return kind === 'follow_up' && lastAnswerAtMs > 0 && nowMs - lastAnswerAtMs < windowMs;
 }
 
-export type LiveEffort = 'low' | 'medium';
+/** The full Anthropic `output_config.effort` ladder. */
+export type AnswerEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /**
  * How much reasoning to spend per kind (Anthropic `output_config.effort`).
- * Hard kinds get 'medium'; everything else stays 'low' to protect time-to-first
- * token. Caveat: 'medium' raises TTFT, so a run of coding/design turns can trip
- * the TierPolicy latency breaker down to the fast model - an accepted tradeoff
- * for deeper answers on the questions that need them.
+ *
+ * Coding and system design are the answers that have to be RIGHT - they are
+ * already forced to Opus for the same reason, and a coding answer is verified
+ * by running it. They used to run at 'medium', which is BELOW the API default
+ * of 'high': the most accuracy-critical path in the app was the one being
+ * reasoned about least. They now run at 'xhigh', the documented sweet spot for
+ * coding, and at 'max' when the operator has picked the 'accurate' preference.
+ *
+ * Everything else stays 'low' to protect time-to-first-token: a spoken factual
+ * question is read while the other person is still talking.
+ *
+ * The cost is latency, deliberately - and it is paid where it is affordable.
+ * Raising effort raises TTFT, because adaptive thinking happens before the
+ * first visible token. That is why answerModelForTurn excludes exactly these
+ * kinds from the TierPolicy latency breaker: a turn we chose to slow down is
+ * not evidence that the primary tier is slow, and without that exclusion a run
+ * of hard questions would downgrade itself to the weaker model.
  */
-export function effortForKind(kind: QuestionKind): LiveEffort {
-  return kind === 'coding' || kind === 'system_design' ? 'medium' : 'low';
+export function effortForKind(kind: QuestionKind, preference?: AnswerPreference): AnswerEffort {
+  const hard = kind === 'coding' || kind === 'system_design';
+  if (preference === 'accurate') return hard ? 'max' : 'high';
+  return hard ? 'xhigh' : 'low';
 }
 
 /**
@@ -381,11 +398,31 @@ export function effortForKind(kind: QuestionKind): LiveEffort {
  * complete, runnable code block (or a full design) PLUS the model's adaptive
  * thinking, which shares this budget - 4096 truncated them mid-code, so those
  * kinds get much more room. Short kinds stay lean to protect latency/cost.
+ *
+ * This is COUPLED to effortForKind: thinking comes out of the same budget, so
+ * raising coding to 'xhigh'/'max' without raising this would spend the budget
+ * reasoning and truncate the program mid-line - a worse answer than before, not
+ * a better one. Opus 5 allows 128K output and every call here streams, so a
+ * large ceiling costs nothing that is not actually generated.
  */
 export function maxTokensForKind(kind: QuestionKind): number {
-  if (kind === 'coding' || kind === 'system_design') return 8192;
+  if (kind === 'coding' || kind === 'system_design') return 32_768;
   if (kind === 'behavioral') return 6144;
   return 4096;
+}
+
+/**
+ * What to actually send as max_tokens: the budget this kind wants, clamped to
+ * what the chosen model will accept.
+ *
+ * ALWAYS use this rather than maxTokensForKind directly. A model's output cap
+ * is not its context window and is far smaller on the OpenAI models - gpt-4o
+ * and gpt-4o-mini stop at 16384 - so the raised coding budget would be a 400,
+ * and a 400 mid-interview is no answer at all. The Anthropic path gets the full
+ * budget because Opus 5 and Fable 5 accept 128K.
+ */
+export function maxTokensFor(modelKey: ChatModelKey, kind: QuestionKind): number {
+  return Math.min(maxTokensForKind(kind), CHAT_MODELS[modelKey].maxOutputTokens);
 }
 
 /** A runnable runtime for backend verification of generated code. */

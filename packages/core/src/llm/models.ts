@@ -31,6 +31,14 @@ export interface ChatModel {
   /** USD per 1M output tokens. */
   outputPer1M: number;
   contextTokens: number;
+  /**
+   * Hard ceiling this model accepts for max_tokens. NOT the same as the context
+   * window, and much smaller on the OpenAI models. Asking for more than this is
+   * a 400 and therefore NO ANSWER, so every request clamps to it - see
+   * maxTokensFor. Values are conservative on purpose: under-requesting only
+   * risks truncating a very long answer, over-requesting loses the turn.
+   */
+  maxOutputTokens: number;
   acceptsImages: boolean;
   /** True when the app can start without it. */
   optional: boolean;
@@ -66,12 +74,40 @@ export const CHAT_MODELS = {
     inputPer1M: 5.0,
     outputPer1M: 25.0,
     contextTokens: 1_000_000,
+    maxOutputTokens: 128_000,
     acceptsImages: true,
     optional: false,
     notes:
       'temperature/top_p/top_k are REMOVED (400 if sent). budget_tokens is REMOVED ' +
       '(400). Use thinking:{type:"adaptive"} and output_config:{effort}. No assistant ' +
       'prefill. Check stop_reason==="refusal" before reading content.',
+  },
+  /**
+   * The ACCURACY tier: Anthropic's most capable widely released model. Reserved
+   * for the operator explicitly choosing 'accurate', because the tradeoff is
+   * real - Fable 5 thinks longer, and a single hard request can run far past
+   * the seconds budget a live spoken turn has. Where it earns its keep is a
+   * screenshotted coding problem, which you are going to sit with for minutes
+   * anyway and which the app verifies by running.
+   *
+   * `optional: true` is deliberate and load-bearing: Fable 5 requires 30-day
+   * data retention, so an org configured for zero retention cannot call it at
+   * all. Optional means preflight WARNS instead of refusing to start, and
+   * chooseAnswerModel's ladder falls back to Opus 5.
+   */
+  'claude-accuracy': {
+    provider: 'anthropic',
+    id: 'claude-fable-5',
+    inputPer1M: 10.0,
+    outputPer1M: 50.0,
+    contextTokens: 1_000_000,
+    maxOutputTokens: 128_000,
+    acceptsImages: true,
+    optional: true,
+    notes:
+      'Thinking is ALWAYS on: omit thinking or send {type:"adaptive"} - {type:"disabled"} ' +
+      'is a 400. Same removals as Opus 5 (temperature/top_p/top_k/budget_tokens, no ' +
+      'prefill). Needs 30-day retention; unavailable under zero data retention.',
   },
   /** The latency tier. 200K context is ample for a 90-second transcript window. */
   'claude-fast': {
@@ -80,6 +116,7 @@ export const CHAT_MODELS = {
     inputPer1M: 1.0,
     outputPer1M: 5.0,
     contextTokens: 200_000,
+    maxOutputTokens: 64_000,
     acceptsImages: true,
     optional: false,
   },
@@ -95,6 +132,7 @@ export const CHAT_MODELS = {
     inputPer1M: 0.15,
     outputPer1M: 0.6,
     contextTokens: 131_072,
+    maxOutputTokens: 16_384,
     acceptsImages: false,
     optional: false,
     notes: '~500 T/s, sub-second first token. Text only - never route a frame here.',
@@ -106,6 +144,7 @@ export const CHAT_MODELS = {
     inputPer1M: 0.075,
     outputPer1M: 0.3,
     contextTokens: 131_072,
+    maxOutputTokens: 16_384,
     acceptsImages: false,
     optional: false,
     notes: '1000 T/s. Text only - never route a frame here.',
@@ -121,6 +160,7 @@ export const CHAT_MODELS = {
     inputPer1M: 0.15,
     outputPer1M: 0.6,
     contextTokens: 128_000,
+    maxOutputTokens: 16_384,
     acceptsImages: true,
     optional: true,
     notes: 'OpenAI-compatible chat/completions. Fast, cheap, reads images.',
@@ -132,6 +172,7 @@ export const CHAT_MODELS = {
     inputPer1M: 2.5,
     outputPer1M: 10.0,
     contextTokens: 128_000,
+    maxOutputTokens: 16_384,
     acceptsImages: true,
     optional: true,
   },
@@ -146,6 +187,7 @@ export const CHAT_MODELS = {
     inputPer1M: 0.75,
     outputPer1M: 3.75,
     contextTokens: 1_048_576,
+    maxOutputTokens: 16_384,
     acceptsImages: true,
     optional: true,
     notes:
@@ -187,7 +229,7 @@ export const ROUTING = {
  * models cannot see. The vision model may be unavailable (no key), in which
  * case chooseAnswerModel falls back.
  */
-export type AnswerPreference = 'fastest' | 'balanced' | 'best';
+export type AnswerPreference = 'fastest' | 'balanced' | 'best' | 'accurate';
 
 interface PrefModels {
   text: ChatModelKey;
@@ -202,6 +244,13 @@ const PREFERENCE_MODELS: Record<AnswerPreference, PrefModels> = {
   balanced: { text: 'openai-fast', vision: 'openai-fast', label: 'Balanced — gpt-4o-mini' },
   // Claude Opus 5: best answers, ~3-4s to first token.
   best: { text: 'claude-primary', vision: 'claude-primary', label: 'Best — Claude Opus 5' },
+  // Claude Fable 5 at max effort. Slowest by a wide margin; the choice when a
+  // wrong answer costs more than a slow one.
+  accurate: {
+    text: 'claude-accuracy',
+    vision: 'claude-accuracy',
+    label: 'Most accurate — Claude Fable 5',
+  },
 };
 
 /**
@@ -230,9 +279,15 @@ export function chooseAnswerModel(
   if (usable(want)) return want;
 
   // Fallback order, most-preferred-first, honouring the vision requirement.
-  const ladder: ChatModelKey[] = needsVision
-    ? ['openai-fast', 'claude-fast', 'claude-primary', 'openai-quality']
-    : ['groq-fast', 'openai-fast', 'claude-fast', 'claude-primary'];
+  // 'accurate' degrades toward quality (Opus, then gpt-4o); every other
+  // preference degrades toward speed. Falling from Fable 5 to gpt-4o-mini
+  // because a key is missing would invert the one thing the operator asked for.
+  const ladder: ChatModelKey[] =
+    pref === 'accurate'
+      ? ['claude-accuracy', 'claude-primary', 'openai-quality', 'claude-fast']
+      : needsVision
+        ? ['openai-fast', 'claude-fast', 'claude-primary', 'openai-quality']
+        : ['groq-fast', 'openai-fast', 'claude-fast', 'claude-primary'];
   for (const key of ladder) if (usable(key)) return key;
 
   // Nothing usable for the requirement - return the original so the caller

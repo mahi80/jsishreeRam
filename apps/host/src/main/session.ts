@@ -656,10 +656,13 @@ export class Session {
 
     const answerId = randomUUID();
     const state = this.tierPolicy.state;
-    // When a turn was forced to Opus (coding/frame), the breaker's tier is not
-    // what actually ran - report the truth so the phone badge is honest.
-    const reportTier = !useBreaker && modelKey === 'claude-primary' ? 'primary' : state.tier;
-    const reportDegraded = !useBreaker && modelKey === 'claude-primary' ? false : state.degraded;
+    // When a turn was forced to a top-tier Claude (coding/frame), the breaker's
+    // tier is not what actually ran - report the truth so the phone badge is
+    // honest. 'claude-accuracy' counts as primary here for the same reason.
+    const forcedTop =
+      !useBreaker && (modelKey === 'claude-primary' || modelKey === 'claude-accuracy');
+    const reportTier = forcedTop ? 'primary' : state.tier;
+    const reportDegraded = forcedTop ? false : state.degraded;
     if (frame) {
       // Tell the phone the model is reading the screenshot, and send a
       // thumbnail so you can SEE what was captured. The ~4s vision latency then
@@ -718,6 +721,10 @@ export class Session {
                 kind,
                 priorAnswer,
                 voiceAsk,
+                preference: this.answerPreference,
+                // Fable 5 is unreachable for a zero-retention org; never let
+                // that become "no answer" in the middle of an interview.
+                fallbackModelKey: modelKey === 'claude-accuracy' ? 'claude-primary' : undefined,
                 signal: ac.signal,
               },
               {
@@ -757,6 +764,12 @@ export class Session {
         answerId,
         reason: result.refused ? 'error' : 'complete',
         ...(result.refused ? { detail: 'The model declined to answer this one.' } : {}),
+        // Text arrived, so the reason stays 'complete' - but it is CUT OFF, and
+        // a half-written program read as finished is the worst thing this app
+        // can put in front of someone mid-interview.
+        ...(result.truncated
+          ? { truncated: true, detail: 'Cut off at the token limit — this answer is incomplete.' }
+          : {}),
         usage: {
           promptTokens: result.promptTokens,
           completionTokens: result.completionTokens,
@@ -788,7 +801,14 @@ export class Session {
         !result.refused &&
         !ac.signal.aborted
       ) {
-        void this.verifyCodingAnswer({ answerId, firstText: result.text, question, frame, apiKey });
+        void this.verifyCodingAnswer({
+          answerId,
+          firstText: result.text,
+          question,
+          frame,
+          apiKey,
+          truncated: result.truncated,
+        });
       }
     } catch (e) {
       if (ac.signal.aborted) {
@@ -826,6 +846,8 @@ export class Session {
     question: string;
     frame?: CapturedFrame | undefined;
     apiKey: string;
+    /** The answer hit the token limit, so its code block is unterminated. */
+    truncated?: boolean;
   }): Promise<void> {
     this.verifyInFlight?.abort();
     const vc = new AbortController();
@@ -867,6 +889,15 @@ export class Session {
     };
 
     try {
+      // A truncated answer must never come out as a quiet 'skipped'. Its fence
+      // is unterminated, so extractCodeBlocks cannot find it and the run would
+      // be skipped for what looks like the same reason as "this is Java" -
+      // leaving a half-written program on screen with no badge at all.
+      if (args.truncated) {
+        this.log('code verify: answer was truncated at the token limit - not runnable');
+        send('failed', { detail: 'Answer cut off at the token limit — the code is incomplete.' });
+        return;
+      }
       let block = runnableBlock(args.firstText);
       if (!block) {
         send('skipped', { detail: 'no runnable code block (python/javascript) in the answer' });
@@ -889,15 +920,22 @@ export class Session {
 
       for (let attempt = 1; attempt <= 2; attempt++) {
         send('running', { attempt });
+        // Repair with the SAME model that wrote the code, not a hardcoded one:
+        // fixing a Fable 5 program with Opus would quietly downgrade exactly
+        // the turn the operator most wanted the better model on.
+        const repairModel =
+          this.answerPreference === 'accurate' ? 'claude-accuracy' : 'claude-primary';
         const repaired = await generateAnswer({
           apiKey: args.apiKey,
           tier: 'primary',
-          modelKey: 'claude-primary',
+          modelKey: repairModel,
+          fallbackModelKey: repairModel === 'claude-accuracy' ? 'claude-primary' : undefined,
           context: this.transcript.contextFor(90_000),
           question: args.question,
           image: args.frame ? { data: args.frame.data, mime: args.frame.mime } : undefined,
           profile: this.profile,
           kind: 'coding',
+          preference: this.answerPreference,
           repair: {
             previousProgram: block.source,
             output: repairOutput(run).slice(0, 4_000),

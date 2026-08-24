@@ -138,6 +138,14 @@ button { cursor: pointer; }
   border-bottom: 1px solid var(--line);
   font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; color: var(--mut);
 }
+/* The answer hit the token limit - what is above this line is incomplete. */
+.truncated {
+  margin-top: .5rem; padding: .45rem .6rem;
+  border-left: 3px solid var(--warn); border-radius: .25rem;
+  background: rgba(224, 168, 58, .1); color: var(--warn);
+  font-size: .85rem;
+}
+
 /* Backend code-verification badge: the generated program was actually run. */
 .code-head .verify { margin-left: .6rem; letter-spacing: 0; text-transform: none; }
 .code-head .verify.ok { color: #4caf7d; }

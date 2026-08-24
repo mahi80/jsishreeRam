@@ -38,9 +38,11 @@
               <option value="fastest">Fastest — Groq / gpt-4o-mini (~0.5s)</option>
               <option value="balanced">Balanced — gpt-4o-mini (~1s)</option>
               <option value="best" selected>Best — Claude Opus 5 (~3–4s)</option>
+              <option value="accurate">Most accurate — Claude Fable 5 (slowest)</option>
             </select>
             <span></span>
           </div>
+          <p class="hint">Most accurate runs Claude Fable 5 at maximum reasoning effort. It is the best answer you can get and the slowest by a wide margin &mdash; a hard coding question can take far longer than a spoken turn has. Best for screenshotted problems you will sit with; not for keeping up with live conversation. Needs an Anthropic key on an account with 30-day data retention; if Fable 5 is unreachable it falls back to Opus 5 rather than failing.</p>
           <p class="hint">Fastest uses Groq for spoken questions and OpenAI for screenshots — both far quicker than Opus 5, at some quality cost on hard system-design answers. Needs a Groq key (you have one) and an OpenAI key for screenshots.</p>
           <div class="actions">
             <button id="startBtn" class="primary">Start session</button>

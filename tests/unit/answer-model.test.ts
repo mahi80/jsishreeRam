@@ -82,6 +82,87 @@ describe('answerModelForTurn', () => {
     expect(CHAT_MODELS[shot.modelKey].acceptsImages).toBe(true);
   });
 
+  describe("the 'accurate' preference", () => {
+    it('forces Fable 5 on the kinds the operator most wants it for', () => {
+      for (const [needsVision, kind] of [
+        [false, 'coding'],
+        [true, 'general'],
+      ] as const) {
+        const r = answerModelForTurn({
+          preference: 'accurate',
+          tier: 'fast',
+          needsVision,
+          kind,
+          forceOpusForCoding: true,
+          hasKey: all,
+        });
+        expect(r.modelKey).toBe('claude-accuracy');
+        expect(CHAT_MODELS[r.modelKey].id).toBe('claude-fable-5');
+        expect(r.usedBreaker).toBe(false);
+      }
+    });
+
+    it('uses Fable 5 for ordinary turns too, via the preference ladder', () => {
+      const r = answerModelForTurn({
+        preference: 'accurate',
+        tier: 'primary',
+        needsVision: false,
+        kind: 'factual',
+        forceOpusForCoding: true,
+        hasKey: all,
+      });
+      expect(r.modelKey).toBe('claude-accuracy');
+    });
+
+    it('still degrades to a reachable model when there is no Anthropic key', () => {
+      const r = answerModelForTurn({
+        preference: 'accurate',
+        tier: 'primary',
+        needsVision: false,
+        kind: 'coding',
+        forceOpusForCoding: true,
+        hasKey: keys('openai'),
+      });
+      // Toward QUALITY, not speed - gpt-4o, not gpt-4o-mini.
+      expect(r.modelKey).toBe('openai-quality');
+      expect(CHAT_MODELS[r.modelKey].provider).toBe('openai');
+    });
+  });
+
+  /**
+   * The breaker exists to detect a slow PRIMARY TIER. A turn we deliberately
+   * ran at xhigh/max effort is slow by choice, so letting it vote meant two
+   * system-design questions in a row downgraded the whole session to Haiku -
+   * on exactly the questions that most need the better model.
+   */
+  it('never lets a deliberately-high-effort turn vote in the latency breaker', () => {
+    for (const kind of ['coding', 'system_design'] as const) {
+      const r = answerModelForTurn({
+        preference: 'best',
+        tier: 'primary',
+        needsVision: false,
+        kind,
+        forceOpusForCoding: true,
+        hasKey: all,
+      });
+      expect(r.usedBreaker).toBe(false);
+    }
+  });
+
+  it('still lets ordinary-effort turns vote, so the breaker keeps working', () => {
+    for (const kind of ['factual', 'behavioral', 'general', 'follow_up'] as const) {
+      const r = answerModelForTurn({
+        preference: 'best',
+        tier: 'primary',
+        needsVision: false,
+        kind,
+        forceOpusForCoding: true,
+        hasKey: all,
+      });
+      expect(r.usedBreaker).toBe(true);
+    }
+  });
+
   it('does not force Opus when the flag is off', () => {
     const r = answerModelForTurn({
       preference: 'fastest',

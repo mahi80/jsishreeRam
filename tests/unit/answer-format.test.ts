@@ -8,6 +8,10 @@ import {
   maxTokensForKind,
   detectRunLang,
   verdictFromRun,
+  effortForKind,
+  maxTokensFor,
+  CHAT_MODELS,
+  type ChatModelKey,
 } from '@ic/core';
 
 describe('selectPrompt', () => {
@@ -136,10 +140,77 @@ describe('verdictFromRun', () => {
   });
 });
 
+describe('effortForKind', () => {
+  it('spends the most reasoning on the answers that have to be RIGHT', () => {
+    // Above the API default of 'high' - these are forced to Opus and verified
+    // by running the code, so correctness outranks time-to-first-token.
+    expect(effortForKind('coding')).toBe('xhigh');
+    expect(effortForKind('system_design')).toBe('xhigh');
+  });
+
+  it('keeps spoken/short kinds at low effort to protect first-token latency', () => {
+    for (const k of ['factual', 'behavioral', 'follow_up', 'general'] as const) {
+      expect(effortForKind(k)).toBe('low');
+    }
+  });
+
+  it("goes to 'max' on the hard kinds when the operator chose accuracy", () => {
+    expect(effortForKind('coding', 'accurate')).toBe('max');
+    expect(effortForKind('system_design', 'accurate')).toBe('max');
+    // Even the short kinds get lifted off the floor under 'accurate'.
+    expect(effortForKind('factual', 'accurate')).toBe('high');
+  });
+
+  it('is never below the hard-kind default for any other preference', () => {
+    for (const p of ['fastest', 'balanced', 'best'] as const) {
+      expect(effortForKind('coding', p)).toBe('xhigh');
+    }
+  });
+});
+
 describe('maxTokensForKind', () => {
   it('gives coding and system-design room for a complete answer', () => {
     expect(maxTokensForKind('coding')).toBeGreaterThanOrEqual(8192);
     expect(maxTokensForKind('system_design')).toBeGreaterThanOrEqual(8192);
+  });
+
+  /**
+   * Coupled to effortForKind: adaptive thinking is drawn from the SAME budget,
+   * so high-effort kinds need headroom or the reasoning eats the program and
+   * the answer truncates mid-line.
+   */
+  it('gives the high-effort kinds far more room than the low-effort ones', () => {
+    expect(maxTokensForKind('coding')).toBeGreaterThanOrEqual(32_768);
+    expect(maxTokensForKind('coding')).toBeGreaterThan(maxTokensForKind('factual') * 4);
+  });
+});
+
+describe('maxTokensFor (the value actually sent)', () => {
+  /**
+   * A model's output cap is not its context window. gpt-4o and gpt-4o-mini stop
+   * at 16384, so sending the raised coding budget straight through would be a
+   * 400 - no answer at all, mid-interview.
+   */
+  it('never exceeds any model’s own output ceiling, for any kind', () => {
+    for (const key of Object.keys(CHAT_MODELS) as ChatModelKey[]) {
+      for (const kind of ['coding', 'system_design', 'behavioral', 'factual', 'general'] as const) {
+        expect(maxTokensFor(key, kind)).toBeLessThanOrEqual(CHAT_MODELS[key].maxOutputTokens);
+        expect(maxTokensFor(key, kind)).toBeLessThanOrEqual(maxTokensForKind(kind));
+        expect(maxTokensFor(key, kind)).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('clamps a coding turn on gpt-4o-mini but not on Opus 5', () => {
+    expect(maxTokensFor('openai-fast', 'coding')).toBe(16_384);
+    expect(maxTokensFor('claude-primary', 'coding')).toBe(maxTokensForKind('coding'));
+    expect(maxTokensFor('claude-accuracy', 'coding')).toBe(maxTokensForKind('coding'));
+  });
+
+  it('leaves the short kinds alone everywhere - they are already under every cap', () => {
+    for (const key of Object.keys(CHAT_MODELS) as ChatModelKey[]) {
+      expect(maxTokensFor(key, 'factual')).toBe(maxTokensForKind('factual'));
+    }
   });
   it('keeps short kinds lean', () => {
     expect(maxTokensForKind('factual')).toBeLessThan(maxTokensForKind('coding'));
