@@ -49,9 +49,34 @@ interface Runtime {
 
 const runtimeCache = new Map<RunLang, Runtime | null>();
 
-/** An env built from an allow-list, so executed code never sees provider keys. */
+/**
+ * An env built from an allow-list, so executed code never sees provider keys.
+ * The list must still include the standard Windows machine paths: the `py`
+ * launcher (Python Install Manager) needs LOCALAPPDATA/APPDATA to find the
+ * existing interpreter - without them it "sees" no install and tries to
+ * DOWNLOAD one mid-verification, which is how this list was learned.
+ */
 function minimalEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
-  const keep = ['SystemRoot', 'windir', 'TEMP', 'TMP', 'PATH', 'Path', 'PATHEXT', 'HOME', 'USERPROFILE', 'LANG'];
+  const keep = [
+    'SystemRoot',
+    'windir',
+    'SystemDrive',
+    'COMSPEC',
+    'TEMP',
+    'TMP',
+    'PATH',
+    'Path',
+    'PATHEXT',
+    'HOME',
+    'USERPROFILE',
+    'LOCALAPPDATA',
+    'APPDATA',
+    'ProgramData',
+    'ProgramFiles',
+    'ProgramFiles(x86)',
+    'NUMBER_OF_PROCESSORS',
+    'LANG',
+  ];
   const env: NodeJS.ProcessEnv = {};
   for (const k of keep) if (process.env[k] !== undefined) env[k] = process.env[k];
   return { ...env, ...(extra ?? {}) };

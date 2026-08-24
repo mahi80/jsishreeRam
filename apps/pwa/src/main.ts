@@ -197,6 +197,7 @@ interface AnswerView {
   codeWrap: HTMLElement;
   codeLang: HTMLElement;
   code: HTMLElement;
+  verify: HTMLElement;
   detailWrap: HTMLDetailsElement;
   detail: HTMLElement;
   acc: { quick: string; points: string; code: string; detail: string };
@@ -204,6 +205,12 @@ interface AnswerView {
 }
 
 let current: AnswerView | null = null;
+/**
+ * Bubbles by answerId, kept past answer.end: verification results arrive AFTER
+ * the answer completes and must still find their bubble. Bounded so a long
+ * session doesn't hold every bubble ever made.
+ */
+const answersById = new Map<string, AnswerView>();
 /** Whether an optimistic "You" bubble is awaiting its echoed answer.start. */
 let pendingYou = false;
 let firstCaption = true;
@@ -273,7 +280,7 @@ function newAnswer(answerId: string, questionLabel?: string, kindLabel?: string)
     <div class="quick thinking">Thinking…</div>
     <ul class="points"></ul>
     <div class="code-wrap hidden">
-      <div class="code-head"><span class="code-lang">code</span><button type="button" class="copy">Copy</button></div>
+      <div class="code-head"><span class="code-lang">code</span><span class="verify hidden"></span><button type="button" class="copy">Copy</button></div>
       <pre class="code"></pre>
     </div>
     <details class="detail hidden"><summary>More detail</summary><div class="detail-body"></div></details>`;
@@ -287,11 +294,18 @@ function newAnswer(answerId: string, questionLabel?: string, kindLabel?: string)
     codeWrap: root.querySelector('.code-wrap')!,
     codeLang: root.querySelector('.code-lang')!,
     code: root.querySelector('.code')!,
+    verify: root.querySelector('.verify')!,
     detailWrap: root.querySelector('.detail')!,
     detail: root.querySelector('.detail-body')!,
     acc: { quick: '', points: '', code: '', detail: '' },
     sawDelta: false,
   };
+  answersById.set(answerId, view);
+  // Verification only ever targets a recent answer; cap the retained bubbles.
+  for (const id of answersById.keys()) {
+    if (answersById.size <= 20) break;
+    answersById.delete(id);
+  }
   root.querySelector('.copy')!.addEventListener('click', async () => {
     await navigator.clipboard.writeText(view.code.textContent ?? '');
     const b = root.querySelector('.copy')!;
@@ -394,8 +408,46 @@ function handle(msg: ServerMsg): void {
         // budget_exceeded): drop the hollow bubble rather than stranding a
         // permanent "Thinking…" in the thread.
         current.root.remove();
+        answersById.delete(msg.answerId);
       }
       current = null;
+      break;
+    }
+
+    case 'answer.verify': {
+      // The host RAN the answer's code against its own tests, after answer.end.
+      const v = answersById.get(msg.answerId);
+      if (!v) break;
+      const badge = (cls: 'ok' | 'bad' | 'busy', text: string, title?: string) => {
+        v.verify.className = `verify ${cls}`;
+        v.verify.textContent = text;
+        if (title) v.verify.title = title;
+      };
+      switch (msg.status) {
+        case 'running':
+          badge('busy', msg.attempt ? `fixing (attempt ${msg.attempt})…` : 'running tests…');
+          break;
+        case 'passed':
+          badge('ok', msg.attempt ? '✓ fixed & re-verified' : '✓ tests passed');
+          break;
+        case 'failed':
+          badge('bad', '✗ tests failed', msg.detail);
+          break;
+        case 'corrected': {
+          // Only re-verified code ever replaces what is on screen.
+          const fence = /```([\w+-]*)\r?\n([\s\S]*?)(?:```|$)/.exec(msg.code ?? '');
+          const source = fence ? fence[2]! : (msg.code ?? '');
+          if (source.trim()) {
+            v.codeWrap.classList.remove('hidden');
+            if (fence?.[1]) v.codeLang.textContent = fence[1].toLowerCase();
+            v.code.textContent = source.replace(/\s+$/, '');
+          }
+          break;
+        }
+        case 'skipped':
+          // Nothing runnable (or no runtime): say nothing rather than alarm.
+          break;
+      }
       break;
     }
 

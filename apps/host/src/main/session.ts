@@ -17,6 +17,9 @@ import {
   classifyKind,
   stripLeadingPleasantry,
   shouldInjectPriorAnswer,
+  extractCodeBlocks,
+  parseAnswer,
+  detectRunLang,
   CHAT_MODELS,
   type AnswerPreference,
   type ProviderId,
@@ -29,6 +32,7 @@ import type { Hub } from './net/hub.ts';
 import type { SecretStore } from './secrets/store.ts';
 import { normalizeFrame, thumbnailDataUrl, type CapturedFrame } from './capture/screen.ts';
 import { captureTarget } from './capture/frame.ts';
+import { runCode, type RunResult } from './exec/runCode.ts';
 
 /**
  * The pipeline, wired end to end.
@@ -140,6 +144,11 @@ export class Session {
   private lastAnswerQuick: string | null = null;
   private lastAnswerAtMs = 0;
 
+  /** Run & verify a coding answer's code against its own tests. Default ON. */
+  private runCodeChecksOn = true;
+  /** The verification (and repair) of the LAST coding answer, if still running. */
+  private verifyInFlight: AbortController | null = null;
+
   private inFlight: AbortController | null = null;
   /** True while a screenshot or manual answer is running - protects it from
    *  being aborted by an automatic turn-gate answer. */
@@ -213,6 +222,7 @@ export class Session {
     this.ticker = null;
     this.inFlight?.abort();
     this.inFlight = null;
+    this.verifyInFlight?.abort();
 
     // Flush anything still buffered so the tail of the conversation is not lost.
     for (const [source, ch] of this.channels) {
@@ -260,6 +270,16 @@ export class Session {
   setEnglishOnly(on: boolean): void {
     this.englishOnly = on;
     this.log(`english-only transcription ${on ? 'ON - other languages are dropped' : 'off'}`);
+  }
+
+  setRunCodeChecks(on: boolean): void {
+    this.runCodeChecksOn = on;
+    if (!on) this.verifyInFlight?.abort();
+    this.log(`run & verify generated code ${on ? 'ON' : 'off'}`);
+  }
+
+  get runCodeChecks(): boolean {
+    return this.runCodeChecksOn;
   }
 
   get isEnglishOnly(): boolean {
@@ -623,8 +643,10 @@ export class Session {
     }
 
     // A newer question replaces an older one. Nobody wants the answer to the
-    // question before last arriving over the top of the current one.
+    // question before last arriving over the top of the current one. The same
+    // goes for a still-running verification of the previous answer's code.
     this.inFlight?.abort();
+    this.verifyInFlight?.abort();
     const ac = new AbortController();
     this.inFlight = ac;
     this.inFlightProtected = protectedTurn;
@@ -752,6 +774,21 @@ export class Session {
         this.lastAnswerQuick = quickBuf.trim();
         this.lastAnswerAtMs = Date.now();
       }
+
+      // After the answer is fully on the phone, run its code against its own
+      // embedded tests and repair it if they fail. Only for Anthropic coding
+      // turns (the runnable-program contract lives in the Claude prompt), and
+      // only while this turn is still the current one. Fire-and-forget: the
+      // badge updates arrive via answer.verify without holding this turn open.
+      if (
+        kind === 'coding' &&
+        this.runCodeChecksOn &&
+        provider === 'anthropic' &&
+        !result.refused &&
+        !ac.signal.aborted
+      ) {
+        void this.verifyCodingAnswer({ answerId, firstText: result.text, question, frame, apiKey });
+      }
     } catch (e) {
       if (ac.signal.aborted) {
         this.hub.broadcast({ t: 'answer.end', answerId, reason: 'superseded' });
@@ -773,6 +810,108 @@ export class Session {
         this.inFlightProtected = false;
         this.inFlightKind = null;
       }
+    }
+  }
+
+  /**
+   * Verify a coding answer by RUNNING its program (which embeds its own tests),
+   * and if the tests fail, ask Opus to fix it - at most twice - re-running each
+   * fix. The phone is kept informed via answer.verify; a corrected program is
+   * only ever sent after a green re-run.
+   */
+  private async verifyCodingAnswer(args: {
+    answerId: string;
+    firstText: string;
+    question: string;
+    frame?: CapturedFrame | undefined;
+    apiKey: string;
+  }): Promise<void> {
+    this.verifyInFlight?.abort();
+    const vc = new AbortController();
+    this.verifyInFlight = vc;
+
+    const send = (
+      status: 'running' | 'passed' | 'failed' | 'corrected' | 'skipped',
+      extra: { attempt?: number; code?: string; detail?: string } = {},
+    ): void => this.hub.broadcast({ t: 'answer.verify', answerId: args.answerId, status, ...extra });
+
+    // First fenced block we can actually execute (python/node); the §CODE
+    // contract asks for exactly one, but the model is not always obedient.
+    const runnableBlock = (text: string): { lang: 'python' | 'node'; source: string } | null => {
+      for (const b of extractCodeBlocks(parseAnswer(text).code)) {
+        const lang = detectRunLang(b.lang);
+        if (lang) return { lang, source: b.source };
+      }
+      return null;
+    };
+    const failDetail = (r: RunResult): string =>
+      r.timedOut ? 'timed out' : `exit ${r.exitCode}: ${(r.stderr || r.stdout).trim()}`.slice(0, 500);
+
+    try {
+      let block = runnableBlock(args.firstText);
+      if (!block) {
+        send('skipped', { detail: 'no runnable code block (python/javascript) in the answer' });
+        return;
+      }
+
+      send('running', { attempt: 0 });
+      let run = await runCode(block.lang, block.source, { signal: vc.signal });
+      if (vc.signal.aborted) return;
+      if (!run.ok) {
+        send('skipped', { detail: `no ${block.lang} runtime available on this machine` });
+        return;
+      }
+      if (run.passed) {
+        this.log(`code verify: PASSED first run (${run.ranWith})`);
+        send('passed', { attempt: 0 });
+        return;
+      }
+      this.log(`code verify: first run failed (${failDetail(run)}) - asking for a fix`);
+
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        send('running', { attempt });
+        const repaired = await generateAnswer({
+          apiKey: args.apiKey,
+          tier: 'primary',
+          modelKey: 'claude-primary',
+          context: this.transcript.contextFor(90_000),
+          question: args.question,
+          image: args.frame ? { data: args.frame.data, mime: args.frame.mime } : undefined,
+          profile: this.profile,
+          kind: 'coding',
+          repair: {
+            previousProgram: block.source,
+            output: `${run.stdout}\n${run.stderr}`.trim().slice(0, 4_000),
+          },
+          signal: vc.signal,
+        });
+        this.ledger.llmRequests++;
+        this.ledger.llmUsd += repaired.costUsd;
+        if (vc.signal.aborted) return;
+
+        const next = runnableBlock(repaired.text);
+        if (!next) continue;
+        block = next;
+        run = await runCode(block.lang, block.source, { signal: vc.signal });
+        if (vc.signal.aborted) return;
+        if (run.passed) {
+          // Only a re-verified program ever replaces what is on the phone.
+          const fenceTag = block.lang === 'python' ? 'python' : 'javascript';
+          this.log(`code verify: fix attempt ${attempt} PASSED (${run.ranWith})`);
+          send('corrected', { attempt, code: `\`\`\`${fenceTag}\n${block.source}\n\`\`\`` });
+          send('passed', { attempt });
+          return;
+        }
+        this.log(`code verify: fix attempt ${attempt} failed (${failDetail(run)})`);
+      }
+      send('failed', { detail: failDetail(run) });
+    } catch (e) {
+      if (vc.signal.aborted) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      this.log(`code verify errored: ${msg}`);
+      send('failed', { detail: msg.slice(0, 500) });
+    } finally {
+      if (this.verifyInFlight === vc) this.verifyInFlight = null;
     }
   }
 

@@ -40,6 +40,7 @@ interface Status {
   } | null;
   keys: { provider: string; present: boolean; last4: string | null }[];
   answerPref: string;
+  runCodeChecks: boolean;
   hotkey: { accelerator: string; registered: boolean; choices: string[] };
   license: {
     enabled: boolean;
@@ -85,6 +86,9 @@ $('practice').addEventListener('change', (e) =>
 );
 $('englishOnly').addEventListener('change', (e) =>
   window.ic.setEnglishOnly((e.target as HTMLInputElement).checked),
+);
+$('runCodeChecks').addEventListener('change', (e) =>
+  window.ic.setRunCodeChecks((e.target as HTMLInputElement).checked),
 );
 $('answerPref').addEventListener('change', (e) =>
   window.ic.setAnswerPref((e.target as HTMLSelectElement).value),
@@ -184,6 +188,9 @@ window.ic.onStatus((raw) => {
 
   const prefSel = $('answerPref') as HTMLSelectElement;
   if (document.activeElement !== prefSel) prefSel.value = s.answerPref;
+
+  const runChecks = $('runCodeChecks') as HTMLInputElement;
+  if (document.activeElement !== runChecks) runChecks.checked = s.runCodeChecks;
 
   const running = !!s.session?.running;
   ($('startBtn') as HTMLButtonElement).disabled = running;

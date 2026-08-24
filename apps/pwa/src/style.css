@@ -138,6 +138,11 @@ button { cursor: pointer; }
   border-bottom: 1px solid var(--line);
   font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; color: var(--mut);
 }
+/* Backend code-verification badge: the generated program was actually run. */
+.code-head .verify { margin-left: .6rem; letter-spacing: 0; text-transform: none; }
+.code-head .verify.ok { color: #4caf7d; }
+.code-head .verify.bad { color: var(--rec); }
+.code-head .verify.busy { color: var(--warn); }
 .code-head .copy {
   margin-left: auto; background: #242424; color: var(--fg);
   border: 1px solid var(--line); border-radius: .4rem; padding: .5rem .8rem;

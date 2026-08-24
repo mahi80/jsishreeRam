@@ -48,6 +48,8 @@ export interface AnswerRequest {
   priorAnswer?: string | undefined;
   /** The candidate's own spoken question (voice ask) - frame for ASR intent. */
   voiceAsk?: boolean | undefined;
+  /** A verification run failed: ask for a corrected program given the output. */
+  repair?: { previousProgram: string; output: string } | undefined;
   signal?: AbortSignal;
 }
 
@@ -124,6 +126,7 @@ export async function generateAnswer(
       withImage,
       priorAnswer: req.priorAnswer,
       voiceAsk: req.voiceAsk,
+      repair: req.repair,
     }),
   });
 

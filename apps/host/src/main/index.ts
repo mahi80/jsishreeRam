@@ -168,6 +168,7 @@ function pushStatus(): void {
     session: sessionObj?.status ?? null,
     keys: secrets?.summary(['anthropic', 'groq', 'openai']) ?? [],
     answerPref: sessionObj?.preference ?? 'best',
+    runCodeChecks: sessionObj?.runCodeChecks ?? true,
     hotkey: {
       accelerator: activeHotkey,
       registered: globalShortcut.isRegistered(activeHotkey),
@@ -445,6 +446,8 @@ app.whenReady().then(async () => {
     captureWindow: () => captureWindow,
     isLicensed: () => licenseObj?.licensed ?? true,
   });
+  // The persisted setting must survive a restart; the Session default is ON.
+  sessionObj.setRunCodeChecks(secrets.runCodeChecksEnabled());
 
   createMainWindow();
   createCaptureWindow();
@@ -531,6 +534,11 @@ ipcMain.handle('session:profile', (_e, p: string) => sessionObj?.setProfile(p ||
 ipcMain.handle('session:pinTier', (_e, t: Tier | null) => sessionObj?.pinTier(t));
 ipcMain.handle('session:practice', (_e, on: boolean) => sessionObj?.setPracticeMode(on));
 ipcMain.handle('session:englishOnly', (_e, on: boolean) => sessionObj?.setEnglishOnly(on));
+ipcMain.handle('session:runCodeChecks', (_e, on: boolean) => {
+  secrets?.setRunCodeChecks(on);
+  sessionObj?.setRunCodeChecks(on);
+  pushStatus();
+});
 ipcMain.handle('session:answerNow', () => {
   if (!ensureLicensed()) return;
   sessionObj?.answerNow();

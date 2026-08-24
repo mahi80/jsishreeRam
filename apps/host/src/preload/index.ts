@@ -35,6 +35,7 @@ const api = {
   setPractice: (on: boolean) => ipcRenderer.invoke('session:practice', on),
   setAnswerPref: (pref: string) => ipcRenderer.invoke('session:answerPref', pref),
   setEnglishOnly: (on: boolean) => ipcRenderer.invoke('session:englishOnly', on),
+  setRunCodeChecks: (on: boolean) => ipcRenderer.invoke('session:runCodeChecks', on),
   answerNow: () => ipcRenderer.invoke('session:answerNow'),
   screenshot: () => ipcRenderer.invoke('session:screenshot'),
   kick: (id: string) => ipcRenderer.invoke('device:kick', id),
