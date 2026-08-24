@@ -41,6 +41,26 @@ console.log('ALL TESTS PASSED');`,
     expect(r.passed).toBe(true);
   });
 
+  it.skipIf(!hasNode)('does NOT pass a harness that swallows its own failure and exits 0', async () => {
+    // The shape that made this check necessary: the model wraps its asserts in
+    // try/catch, prints a failure line, and the process still exits 0.
+    const r = await runCode(
+      'node',
+      `const assert = require('node:assert');
+try { assert.strictEqual(1 + 1, 3); console.log('ALL TESTS PASSED'); }
+catch (e) { console.error('FAILED:', e.message); }`,
+    );
+    expect(r.exitCode).toBe(0);
+    expect(r.passed).toBe(false);
+  });
+
+  it.skipIf(!hasNode)('does NOT pass a program that defines tests but never runs them', async () => {
+    const r = await runCode('node', `function testAdd() { if (1 + 1 !== 2) throw new Error('x'); }`);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout.trim()).toBe('');
+    expect(r.passed).toBe(false);
+  });
+
   it.skipIf(!hasNode)('kills an infinite loop at the timeout', async () => {
     const r = await runCode('node', `for (;;) {}`, { timeoutMs: 1_000 });
     expect(r.passed).toBe(false);

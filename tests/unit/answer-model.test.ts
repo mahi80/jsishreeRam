@@ -50,6 +50,38 @@ describe('answerModelForTurn', () => {
     ).toEqual({ modelKey: 'groq-fast', usedBreaker: false });
   });
 
+  /**
+   * Forcing Opus without an Anthropic key produced "no anthropic API key
+   * configured" and NO answer at all on every coding and screenshot turn.
+   * Every case above passes hasKey: all, which is why it shipped.
+   */
+  it('does NOT force Opus when there is no Anthropic key - it routes to a reachable model', () => {
+    const groqOnly = keys('groq');
+    const coding = answerModelForTurn({
+      preference: 'fastest',
+      tier: 'primary',
+      needsVision: false,
+      kind: 'coding',
+      forceOpusForCoding: true,
+      hasKey: groqOnly,
+    });
+    expect(coding.modelKey).toBe('groq-fast');
+    expect(CHAT_MODELS[coding.modelKey].provider).toBe('groq');
+
+    // A screenshot turn needs vision: it must still land on something that can
+    // see, from a provider the operator actually has a key for.
+    const shot = answerModelForTurn({
+      preference: 'fastest',
+      tier: 'primary',
+      needsVision: true,
+      kind: 'coding',
+      forceOpusForCoding: true,
+      hasKey: keys('openai'),
+    });
+    expect(CHAT_MODELS[shot.modelKey].provider).toBe('openai');
+    expect(CHAT_MODELS[shot.modelKey].acceptsImages).toBe(true);
+  });
+
   it('does not force Opus when the flag is off', () => {
     const r = answerModelForTurn({
       preference: 'fastest',

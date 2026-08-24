@@ -170,6 +170,11 @@ export interface AnswerModelChoice {
  * coding problem matters more than latency, so they ignore BOTH the speed
  * preference and the latency breaker. `usedBreaker` tells the caller whether to
  * feed this turn's TTFT back into the breaker - only the unforced 'best' path.
+ *
+ * The force only applies when there IS an Anthropic key. Without that check an
+ * operator running on Groq or OpenAI alone got "no anthropic API key
+ * configured" and NO answer on every coding and screenshot turn, where before
+ * they were routed down the ladder to a model they could actually reach.
  */
 export function answerModelForTurn(args: {
   preference: AnswerPreference;
@@ -179,7 +184,11 @@ export function answerModelForTurn(args: {
   forceOpusForCoding: boolean;
   hasKey: (p: ProviderId) => boolean;
 }): AnswerModelChoice {
-  if (args.forceOpusForCoding && (args.needsVision || args.kind === 'coding')) {
+  if (
+    args.forceOpusForCoding &&
+    (args.needsVision || args.kind === 'coding') &&
+    args.hasKey('anthropic')
+  ) {
     return { modelKey: 'claude-primary', usedBreaker: false };
   }
   if (args.preference === 'best') {

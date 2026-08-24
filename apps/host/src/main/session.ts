@@ -20,6 +20,7 @@ import {
   extractCodeBlocks,
   parseAnswer,
   detectRunLang,
+  PASS_SENTINEL,
   CHAT_MODELS,
   type AnswerPreference,
   type ProviderId,
@@ -846,6 +847,24 @@ export class Session {
     };
     const failDetail = (r: RunResult): string =>
       r.timedOut ? 'timed out' : `exit ${r.exitCode}: ${(r.stderr || r.stdout).trim()}`.slice(0, 500);
+    /**
+     * What the model is shown to fix. An exit-0 run that simply never printed
+     * the sentinel would otherwise hand it empty output and no clue what was
+     * wrong, so name that case explicitly.
+     */
+    const repairOutput = (r: RunResult): string => {
+      const raw = `${r.stdout}\n${r.stderr}`.trim();
+      if (r.timedOut) return `${raw}\n\n[the program was killed: it did not finish in time]`.trim();
+      if (r.exitCode === 0) {
+        return (
+          `${raw}\n\n[exit code 0, but the program never printed "${PASS_SENTINEL}", so its ` +
+          `tests did not demonstrably pass. Make every assertion failure terminate the ` +
+          `program with a non-zero exit code, and print the sentinel only when all tests ` +
+          `have actually run and passed.]`
+        ).trim();
+      }
+      return raw;
+    };
 
     try {
       let block = runnableBlock(args.firstText);
@@ -881,7 +900,7 @@ export class Session {
           kind: 'coding',
           repair: {
             previousProgram: block.source,
-            output: `${run.stdout}\n${run.stderr}`.trim().slice(0, 4_000),
+            output: repairOutput(run).slice(0, 4_000),
           },
           signal: vc.signal,
         });
@@ -911,6 +930,11 @@ export class Session {
       this.log(`code verify errored: ${msg}`);
       send('failed', { detail: msg.slice(0, 500) });
     } finally {
+      // Every abort path above returns bare, so without this the phone is left
+      // showing "running tests…" (or "fixing (attempt N)…") on a bubble that is
+      // still on screen, for the rest of the session. The answer path already
+      // broadcasts a terminal answer.end{superseded}; this is its equivalent.
+      if (vc.signal.aborted) send('skipped', { detail: 'superseded' });
       if (this.verifyInFlight === vc) this.verifyInFlight = null;
     }
   }

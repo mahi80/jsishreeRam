@@ -205,7 +205,7 @@ export async function runCode(lang: RunLang, source: string, opts: RunOptions = 
     const aborted = opts.signal?.aborted ?? false;
     return {
       ok: !aborted,
-      passed: !aborted && verdictFromRun({ exitCode, timedOut }),
+      passed: !aborted && verdictFromRun({ exitCode, timedOut, stdout }),
       timedOut,
       exitCode,
       stdout: stdout.slice(0, maxOut),

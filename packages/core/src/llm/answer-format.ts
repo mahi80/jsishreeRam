@@ -403,7 +403,26 @@ export function detectRunLang(fenceTag: string): RunLang | null {
   return null;
 }
 
-/** A verification run passed iff it finished (not timed out) with exit code 0. */
-export function verdictFromRun(r: { exitCode: number | null; timedOut: boolean }): boolean {
-  return !r.timedOut && r.exitCode === 0;
+/** The success sentinel the coding prompt requires the program to print. */
+export const PASS_SENTINEL = 'ALL TESTS PASSED';
+
+/**
+ * A verification run passed iff it finished, exited 0, AND printed the success
+ * sentinel the coding prompt mandates.
+ *
+ * Exit code alone is NOT enough, and trusting it produced a green "tests
+ * passed" badge on wrong code. Three shapes the model actually emits exit 0
+ * having proved nothing: a harness that catches its own AssertionError and
+ * prints "FAILED: ..."; a promise chain ending in `.catch(e => console.error)`;
+ * and pytest-style `def test_x()` functions that are never called. A false
+ * negative here only costs a repair round-trip with the real output attached -
+ * a false positive tells the candidate to trust wrong code mid-interview.
+ */
+export function verdictFromRun(r: {
+  exitCode: number | null;
+  timedOut: boolean;
+  stdout: string;
+}): boolean {
+  if (r.timedOut || r.exitCode !== 0) return false;
+  return new RegExp(PASS_SENTINEL.replace(/\s+/g, '\\s+'), 'i').test(r.stdout);
 }

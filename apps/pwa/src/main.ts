@@ -347,8 +347,12 @@ function handle(msg: ServerMsg): void {
     case 'transcript.segment':
       // Continuous live captions in the thread - this IS the real-time STT.
       caption(msg.source === 'system_audio' ? 'Them' : 'You', msg.text);
-      // While a voice-ask is listening, accumulate what YOU say (phone mic).
-      if (askMode && msg.source !== 'system_audio') askBuffer += (askBuffer ? ' ' : '') + msg.text;
+      // While a voice-ask is listening, accumulate what YOU say - from the
+      // PHONE mic only. 'not system_audio' also matched host_mic, and the
+      // laptop mic is live by default, so both mics transcribed the same
+      // sentence on separate channels and the question was sent doubled
+      // (interleaved, because the two channels chunk on different boundaries).
+      if (askMode && msg.source === 'device_mic') askBuffer += (askBuffer ? ' ' : '') + msg.text;
       break;
 
     case 'answer.start': {
@@ -445,7 +449,14 @@ function handle(msg: ServerMsg): void {
           break;
         }
         case 'skipped':
-          // Nothing runnable (or no runtime): say nothing rather than alarm.
+          // Nothing runnable, no runtime, or superseded. Say nothing rather
+          // than alarm - but the badge must be REMOVED, not left alone: badge()
+          // overwrites className, which is what dropped the initial 'hidden',
+          // so a prior 'running' would otherwise sit there amber forever
+          // claiming a verification that is never coming back.
+          v.verify.className = 'verify hidden';
+          v.verify.textContent = '';
+          v.verify.removeAttribute('title');
           break;
       }
       break;

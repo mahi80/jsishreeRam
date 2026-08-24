@@ -108,11 +108,31 @@ describe('detectRunLang', () => {
 });
 
 describe('verdictFromRun', () => {
-  it('passes only on a clean exit 0 that did not time out', () => {
-    expect(verdictFromRun({ exitCode: 0, timedOut: false })).toBe(true);
-    expect(verdictFromRun({ exitCode: 1, timedOut: false })).toBe(false);
-    expect(verdictFromRun({ exitCode: 0, timedOut: true })).toBe(false);
-    expect(verdictFromRun({ exitCode: null, timedOut: false })).toBe(false);
+  const OK = 'ALL TESTS PASSED';
+
+  it('passes only on a clean exit 0 that did not time out and printed the sentinel', () => {
+    expect(verdictFromRun({ exitCode: 0, timedOut: false, stdout: OK })).toBe(true);
+    expect(verdictFromRun({ exitCode: 1, timedOut: false, stdout: OK })).toBe(false);
+    expect(verdictFromRun({ exitCode: 0, timedOut: true, stdout: OK })).toBe(false);
+    expect(verdictFromRun({ exitCode: null, timedOut: false, stdout: OK })).toBe(false);
+  });
+
+  it('accepts the sentinel among other output, in any case', () => {
+    expect(verdictFromRun({ exitCode: 0, timedOut: false, stdout: `case 1 ok\n${OK}\n` })).toBe(true);
+    expect(verdictFromRun({ exitCode: 0, timedOut: false, stdout: 'All tests passed!' })).toBe(true);
+  });
+
+  /**
+   * The reason the sentinel is checked at all: these three shapes all exit 0
+   * having proved nothing, and exit code alone reported them as verified.
+   */
+  it('REJECTS an exit-0 run that never actually proved its tests passed', () => {
+    // A harness that swallows its own assertion failure.
+    expect(verdictFromRun({ exitCode: 0, timedOut: false, stdout: 'FAILED: 8 !== 3\n' })).toBe(false);
+    // pytest-style test functions that are never called - no output at all.
+    expect(verdictFromRun({ exitCode: 0, timedOut: false, stdout: '' })).toBe(false);
+    // A promise chain whose rejection went to stderr without setting the code.
+    expect(verdictFromRun({ exitCode: 0, timedOut: false, stdout: 'running…\n' })).toBe(false);
   });
 });
 
