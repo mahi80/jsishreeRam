@@ -1,5 +1,129 @@
 # Handoff — continue here next session
 
+## ⟶ CURRENT STATE (session 6, 2026-08-24) — read this first
+
+**Everything is committed and pushed.** Working tree clean; typecheck + 274 tests + full build green.
+
+- `aca0878` — **Voice ask + phone-mic-drop, plus the self-verify groundwork** (forced Opus for
+  coding/screenshots, runnable-program prompt contract, sandboxed executor, runCodeChecks setting,
+  answer.verify message). Note: session 5 planned this as two commits (A, then B's phase 0), but the
+  same files/hunks carried both, so it landed as one coherent green commit.
+- `45c207d` — **Self-verifying coding answers, wired end to end.** All 7 remaining steps from the
+  session-5 list below are DONE: answer.ts repair field, session.verifyCodingAnswer (run → ≤2 Opus
+  repair attempts with the actual output → only a green re-run swaps code), setting wiring
+  (index/preload/renderer checkbox "Run & verify generated code", persisted, default ON), the phone
+  verify badge (answersById map capped at 20, badge in .code-head, corrected-code swap), and the
+  executor integration tests (node/python pass/fail/timeout/ESM + an API-key-leak canary).
+
+**Machine-specific gotcha learned from the new test:** this laptop's `py` is the new Python Install
+Manager. With the executor's original stripped env it could not see the existing interpreter and
+DOWNLOADED a managed Python 3.14.7 mid-run (then timed out). Fixed by keeping
+LOCALAPPDATA/APPDATA/ProgramFiles/etc. in the allow-list (still no provider API keys). Side effect on
+this machine: a pymanager-managed Python 3.14.7 now exists alongside the global one — harmless, but
+that download was the one-time cause of the first slow test run.
+
+**NOT yet live-tested on the phone:** the full badge flow (screenshot a LeetCode problem → Opus
+answer → badge `running tests…` → `✓ tests passed`, or `✓ fixed & re-verified`; toggle the desktop
+checkbox OFF → nothing runs). Hard-refresh the phone after the PWA rebuild. That live pass is the
+next session's first task.
+
+Older pending items (icon, stale exe, detection tweaks, native apps) are unchanged — see the lists
+further down.
+
+---
+
+## Session 5 state (superseded by session 6 above — kept for context)
+
+**Committed + pushed baseline:** `da799b5` on `mahi80/jsishreeRam` (private). All of:
+licensing (live, ₹3000/yr, Worker at jaishreeram-license.itcdirect.workers.dev), question-kind
+classification, and the live-test fixes (haiku id `claude-haiku-4-5-20251001`, kind-aware max_tokens).
+Public repo `mahi80/JaiShreeRam` has README + v0.1.0 licensed installer (predates question-kind).
+
+**The working tree has TWO uncommitted bodies of work — neither committed:**
+
+### A. Voice-ask + Phone-mic-drop — COMPLETE, built, 266 tests green, NOT committed
+The phone got a **Voice ask** button (tap to start listening on the PHONE mic → speak → tap Stop &
+ask → sends your transcribed question, framed for ASR intent via `voiceAsk`), and the old **Phone
+mic** button was removed. Files: `session.ts`/`answer.ts`/`openai-chat.ts` (voiceAsk through
+answer()/answerNow + buildUserMessage), `protocol/messages.ts` (answer.request `voiceAsk`),
+`answer-format.ts` (buildUserMessage voiceAsk framing), `pwa/index.html` + `pwa/src/main.ts` (Voice
+ask button + askMode buffer; Phone-mic button + its handler removed), `answer-format.test.ts`
+(voiceAsk test). Built and tested; user was live-testing but did not confirm. **Decision for next
+session: this is a coherent, tested unit — commit it** (probably as its own commit before B).
+
+### B. Self-verifying coding answers — IN PROGRESS (approved plan)
+Plan: `~/.claude/plans/just-think-how-we-enumerated-spark.md`. Goal: force Opus for coding/screenshot,
+run the generated code against its embedded tests in a sandbox, auto-fix on failure, send a verified
+(or best-effort) answer. Execution is **sandboxed + ON by default** (user's choice; accepts the
+residual Windows risk). Also: every generated function gets a one-line comment.
+
+DONE (Phase 0, tested — part of the 266):
+- `tier-policy.ts` `answerModelForTurn(...)` forces `claude-primary` for coding/vision (usedBreaker
+  false); `session.ts` uses it + reports honest `reportTier`/`reportDegraded` in answer.start.
+- `answer-format.ts`: `buildCodingSystemPrompt` now demands a COMPLETE self-contained program
+  (solution + embedded tests, `ALL TESTS PASSED`/exit-code, no stdin/net/fs, per-function comments);
+  `detectRunLang`, `verdictFromRun`; `UserMessageInput.repair` + repair message in `buildUserMessage`.
+- Tests: `answer-model.test.ts` (new), `answer-format.test.ts` (coding contract/detectRunLang/verdict).
+
+DONE (Phase 1 pieces, present but NOT wired into the session yet):
+- `apps/host/src/main/exec/runCode.ts` (NEW): sandboxed executor `runCode(lang, source, opts)` +
+  `resolveRuntime` (Node via `process.execPath` + ELECTRON_RUN_AS_NODE; Python via py/python/python3)
+  + `resetRuntimeCache`. Temp dir, hard timeout → `taskkill /pid /T /F`, output caps, allow-list env
+  (NO provider API keys), abort signal, rm -rf finally. **Not called anywhere yet.**
+- `secrets/store.ts`: `runCodeChecksEnabled()` (default **true**) + `setRunCodeChecks()`.
+- `protocol/messages.ts`: `AnswerVerify` message (`status: running|passed|failed|corrected|skipped`,
+  `attempt?`, `code?`) added to `ServerMessage` (additive; no PROTOCOL_VERSION bump).
+
+REMAINING (exact steps to finish B):
+1. `apps/host/src/main/llm/answer.ts`: add `repair?: {previousProgram; output}` to `AnswerRequest`;
+   pass `repair: req.repair` into the `buildUserMessage({...})` call (mirror how `voiceAsk` is passed).
+2. `apps/host/src/main/session.ts`: add `private runCodeChecks = true;` + `setRunCodeChecks(on)` +
+   `get runCodeChecks`; add `private verifyInFlight: AbortController | null` and abort it next to
+   `this.inFlight?.abort()` in `answer()`. After a coding turn's `answer.end` (guard `kind==='coding'
+   && this.runCodeChecks && provider==='anthropic' && !result.refused && !ac.signal.aborted`), call a
+   new `verifyCodingAnswer({answerId, firstText: result.text, question, frame, apiKey})`. That method:
+   `extractCodeBlocks(parseAnswer(firstText).code)` → first block whose `detectRunLang(block.lang)` is
+   non-null (else broadcast answer.verify `skipped`); broadcast `running`; `runCode(lang, source,
+   {signal})`; passed → `passed`; failed → repair loop ≤2: `generateAnswer({modelKey:'claude-primary',
+   kind:'coding', image, repair:{previousProgram:block.source, output: (stdout+stderr).slice(...)}, …})`,
+   re-extract + re-run, and ONLY on a green re-run broadcast `corrected {code: <fenced block>}` then
+   `passed`; else keep original + `failed`. Add repair Opus calls to `this.ledger`. Imports:
+   `runCode` from `../exec/runCode.ts`; `extractCodeBlocks, parseAnswer, detectRunLang` from `@ic/core`.
+3. `apps/host/src/main/index.ts`: after `sessionObj = new Session(...)`, call
+   `sessionObj.setRunCodeChecks(secrets.runCodeChecksEnabled())`; add IPC
+   `ipcMain.handle('session:runCodeChecks', (_e, on)=>{ secrets?.setRunCodeChecks(on);
+   sessionObj?.setRunCodeChecks(on); pushStatus(); })`; add `runCodeChecks: sessionObj?.runCodeChecks
+   ?? true` to the `pushStatus` payload.
+4. `apps/host/src/main/preload/index.ts`: `setRunCodeChecks: (on:boolean)=>ipcRenderer.invoke('session:runCodeChecks', on)`.
+5. `apps/host/src/renderer/index.html` + `index.ts`: a checkbox `#runCodeChecks` in the Session tab
+   ("Run & verify generated code — executes model code locally"), `change → window.ic.setRunCodeChecks`,
+   add `runCodeChecks: boolean` to the `Status` interface + reflect it in `onStatus`.
+6. `apps/pwa/src/main.ts` + `index.html`: handle `answer.verify` — keep an `answersById` map (bubbles
+   persist past answer.end), add a badge in `.code-head` (in `newAnswer`), update it on
+   running/passed/failed, and on `corrected` swap `view.code.textContent` with the new fenced source.
+7. Tests: an executor integration test (Python + Node pass/fail/timeout via `it.skipIf(!(await
+   resolveRuntime(...)))`; assert the child env has no API keys). Pure tests already added.
+
+Verify B: `npm run typecheck` + `npm test`; live — screenshot a LeetCode problem → Opus answer
+streams → phone badge running → ✓ tests passed (or "fixed & re-verified"); toggle the setting OFF →
+nothing runs.
+
+**Live-test environment:** dev app runs via `npx electron apps/host` (from `C:\dev\interview-copilot`);
+it's activated on this machine with test key `JSR-TEST-LIVE-0001` (in the CF KV, bound to this machine
+— license persists across relaunches; revoke later). Phone: `https://192.168.1.36:18443` (Android
+Chrome shows a user-CA "not secure" flag — cosmetic; connection is real TLS and secure-context works,
+which is why the mic works). **Hard-refresh the phone after any PWA rebuild** (content-hashed bundle).
+STT lesson: `system_audio` loopback transcribes anything played through the laptop's DEFAULT output
+(unmuted); the laptop mic (`host_mic`) is held by Teams (silent) and echoes the speaker when it does
+work — so for a real interview, start the session with **only System audio** and use **Voice ask**
+(phone mic) for your own questions.
+
+Older pending: app ICON (`apps/host/build/icon.ico`); delete stale pre-fix `Interview
+Copilot-Setup-0.1.0.exe` in `release\`; deferred detection items (same-speaker segment-merge, TASK_LEAD
+false-fire scoring curb); optional native RN apps.
+
+---
+
 State of the project as of 2026-08-21. Read this first, then `README.md`.
 
 ## What it is
