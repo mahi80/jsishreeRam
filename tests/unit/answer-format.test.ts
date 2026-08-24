@@ -4,6 +4,7 @@ import {
   buildUserMessage,
   shouldInjectPriorAnswer,
   buildSystemPrompt,
+  maxTokensForKind,
 } from '@ic/core';
 
 describe('selectPrompt', () => {
@@ -69,6 +70,17 @@ describe('shouldInjectPriorAnswer', () => {
   it('does not inject when stale or absent', () => {
     expect(shouldInjectPriorAnswer('follow_up', now - 200_000, now)).toBe(false);
     expect(shouldInjectPriorAnswer('follow_up', 0, now)).toBe(false);
+  });
+});
+
+describe('maxTokensForKind', () => {
+  it('gives coding and system-design room for a complete answer', () => {
+    expect(maxTokensForKind('coding')).toBeGreaterThanOrEqual(8192);
+    expect(maxTokensForKind('system_design')).toBeGreaterThanOrEqual(8192);
+  });
+  it('keeps short kinds lean', () => {
+    expect(maxTokensForKind('factual')).toBeLessThan(maxTokensForKind('coding'));
+    expect(maxTokensForKind('follow_up')).toBeLessThan(maxTokensForKind('coding'));
   });
 });
 

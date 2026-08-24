@@ -76,7 +76,7 @@ export const CHAT_MODELS = {
   /** The latency tier. 200K context is ample for a 90-second transcript window. */
   'claude-fast': {
     provider: 'anthropic',
-    id: 'claude-haiku-4-5',
+    id: 'claude-haiku-4-5-20251001',
     inputPer1M: 1.0,
     outputPer1M: 5.0,
     contextTokens: 200_000,

@@ -336,3 +336,15 @@ export type LiveEffort = 'low' | 'medium';
 export function effortForKind(kind: QuestionKind): LiveEffort {
   return kind === 'coding' || kind === 'system_design' ? 'medium' : 'low';
 }
+
+/**
+ * Output-token budget per kind. Coding and system-design answers must fit a
+ * complete, runnable code block (or a full design) PLUS the model's adaptive
+ * thinking, which shares this budget - 4096 truncated them mid-code, so those
+ * kinds get much more room. Short kinds stay lean to protect latency/cost.
+ */
+export function maxTokensForKind(kind: QuestionKind): number {
+  if (kind === 'coding' || kind === 'system_design') return 8192;
+  if (kind === 'behavioral') return 6144;
+  return 4096;
+}

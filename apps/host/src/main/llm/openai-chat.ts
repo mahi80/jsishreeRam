@@ -4,6 +4,7 @@ import {
   ENDPOINTS,
   buildUserMessage,
   chatCostUsd,
+  maxTokensForKind,
   selectPrompt,
   type ChatModelKey,
   type QuestionKind,
@@ -53,6 +54,7 @@ export interface OpenAiChatResult {
   completionTokens: number;
   costUsd: number;
   refused: boolean;
+  truncated: boolean;
   text: string;
 }
 
@@ -106,7 +108,7 @@ export async function generateAnswerOpenAiCompat(
     stream: true,
     // Ask the API to meter usage on the final streamed chunk.
     stream_options: { include_usage: true },
-    max_tokens: 1024,
+    max_tokens: maxTokensForKind(req.kind ?? 'general'),
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: userContent },
@@ -216,6 +218,7 @@ export async function generateAnswerOpenAiCompat(
     completionTokens,
     costUsd: chatCostUsd(req.modelKey, promptTokens, completionTokens),
     refused: finishReason === 'content_filter' || refusalText.length > 0,
+    truncated: finishReason === 'length',
     text: full,
   };
 }

@@ -5,6 +5,7 @@ import {
   buildUserMessage,
   chatCostUsd,
   effortForKind,
+  maxTokensForKind,
   modelKeyForTier,
   selectPrompt,
   type ChatModelKey,
@@ -65,6 +66,8 @@ export interface AnswerResult {
   costUsd: number;
   /** Set when the model declined rather than answered. */
   refused: boolean;
+  /** Set when the answer was cut off by the token limit. */
+  truncated: boolean;
   text: string;
 }
 
@@ -133,7 +136,7 @@ export async function generateAnswer(
     const stream = client.messages.stream(
       {
         model: model.id,
-        max_tokens: 4096,
+        max_tokens: maxTokensForKind(req.kind ?? 'general'),
         system,
         // Adaptive is the only on-mode; budget_tokens is a 400 on this model.
         thinking: { type: 'adaptive' },
@@ -169,6 +172,7 @@ export async function generateAnswer(
   // A policy decline returns HTTP 200 with content that is not an answer, so
   // stop_reason has to be checked explicitly or it renders as a real reply.
   const refused = final.stop_reason === 'refusal';
+  const truncated = final.stop_reason === 'max_tokens';
 
   const promptTokens = final.usage.input_tokens;
   const completionTokens = final.usage.output_tokens;
@@ -183,6 +187,7 @@ export async function generateAnswer(
     completionTokens,
     costUsd: chatCostUsd(modelKey, promptTokens, completionTokens),
     refused,
+    truncated,
     text: full,
   };
 }

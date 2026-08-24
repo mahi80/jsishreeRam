@@ -730,7 +730,8 @@ export class Session {
         },
       });
       this.log(
-        `answered via ${result.model} ttft=${result.ttftMs}ms cost=$${result.costUsd.toFixed(4)}`,
+        `answered via ${result.model} ttft=${result.ttftMs}ms cost=$${result.costUsd.toFixed(4)}` +
+          (result.truncated ? ' [TRUNCATED at token limit]' : ''),
       );
 
       // Remember our own §QUICK so a follow-up ("why that?") can be answered
