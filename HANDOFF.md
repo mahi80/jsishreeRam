@@ -191,7 +191,15 @@ STT lesson: `system_audio` loopback transcribes anything played through the lapt
 work — so for a real interview, start the session with **only System audio** and use **Voice ask**
 (phone mic) for your own questions.
 
-Older pending: app ICON (`apps/host/build/icon.ico`); delete stale pre-fix `Interview
+**App icon: DONE** (`79aed18`). Shri Ram artwork at `apps/host/build/icon.ico`, all ten Windows
+sizes, generated from `icon-src.png` by `build/make-icon.py` (see `build/README.md`). Verified by
+extracting the icon resource back out of the built exe. Two things to know: `.gitignore`'s blanket
+`build/` rule now has an exception for `apps/host/build/` — without it a fresh clone has no icon and
+electron-builder FAILS, since the `icon:` line is explicit; and the source is only 177×180, so the
+256 layer is a sharpened upscale (a ≥256px source would fix it). The tray icon is deliberately still
+the generated dot — a detailed illustration is unreadable at 16×16.
+
+Older pending: delete stale pre-fix `Interview
 Copilot-Setup-0.1.0.exe` in `release\`; deferred detection items (same-speaker segment-merge, TASK_LEAD
 false-fire scoring curb); optional native RN apps.
 
