@@ -82,10 +82,19 @@ function minimalEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   return { ...env, ...(extra ?? {}) };
 }
 
+/**
+ * Probe an interpreter. Runs in the OS temp dir, never the app's cwd: a probe
+ * is not necessarily side-effect-free. The `py` launcher, when it cannot find
+ * an interpreter, downloads one - RELATIVE TO THE WORKING DIRECTORY - and a
+ * bare `--version` dropped 168 MB into the repo root before this was pinned.
+ */
 function probe(cmd: string, args: string[]): Promise<boolean> {
   return new Promise((resolve) => {
-    execFile(cmd, [...args, '--version'], { timeout: 4_000, windowsHide: true, env: minimalEnv() }, (err) =>
-      resolve(!err),
+    execFile(
+      cmd,
+      [...args, '--version'],
+      { timeout: 4_000, windowsHide: true, env: minimalEnv(), cwd: tmpdir() },
+      (err) => resolve(!err),
     );
   });
 }
