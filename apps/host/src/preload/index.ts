@@ -87,6 +87,9 @@ const api = {
   sendFrame: (buf: ArrayBuffer) => ipcRenderer.send('capture:frameResult', buf),
   frameFailed: (reason: string) => ipcRenderer.send('capture:frameError', reason),
   captureLog: (line: string) => ipcRenderer.send('capture:log', line),
+  /** A capture channel came up or went down, so consent can tell the truth. */
+  captureChannel: (source: string, on: boolean) =>
+    ipcRenderer.send('capture:channel', source, on),
 };
 
 contextBridge.exposeInMainWorld('ic', api);

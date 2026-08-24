@@ -146,10 +146,23 @@ for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('.keyrow
   b.addEventListener('click', async () => {
     const provider = b.dataset['key']!;
     const input = $(`key${provider[0]!.toUpperCase()}${provider.slice(1)}`) as HTMLInputElement;
+    // An empty field is a no-op, never a delete. The store treats '' as the
+    // DELETE path, and this button says Save - so saving, seeing the field
+    // blank itself, and clicking Save again wiped the key that had just been
+    // stored. With Groq that is silent: ASR simply stops and the phone shows
+    // nothing all interview.
+    if (!input.value.trim()) {
+      $('preflightOut').textContent = `${provider}: nothing entered — the stored key is unchanged.`;
+      return;
+    }
     const res = await window.ic.setKey(provider, input.value);
     // Clear immediately: a key sitting in a DOM input is a key in a heap dump.
     input.value = '';
-    if (!res.ok) $('preflightOut').textContent = res.error ?? 'failed to save';
+    // Confirm on success too. The per-provider badges in the Keys tab are never
+    // written by anything, so without this a save gave no feedback at all.
+    $('preflightOut').textContent = res.ok
+      ? `${provider}: saved. Use "Test keys" to verify it works.`
+      : (res.error ?? 'failed to save');
   });
 }
 $('testKeys').addEventListener('click', async () => {
@@ -217,6 +230,17 @@ window.ic.onStatus((raw) => {
     'Keys',
     s.keys.map((k) => `${k.provider}: ${k.present ? `••••${k.last4}` : 'not set'}`).join('  ·  ') || '—',
   ]);
+
+  // The per-provider badges on the Keys tab. They shipped reading a literal
+  // "—" because nothing ever wrote them, so a saved key looked identical to a
+  // missing one - which is how an accidentally-deleted key stays unnoticed
+  // until the interview.
+  for (const k of s.keys) {
+    const el = document.getElementById(`st${k.provider[0]!.toUpperCase()}${k.provider.slice(1)}`);
+    if (!el) continue;
+    el.textContent = k.present ? `saved ••••${k.last4}` : 'not set';
+    el.className = `badge ${k.present ? 'ok' : 'bad'}`;
+  }
   $('statusList').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
 
   // Show the actual last capture. A black or blank frame is otherwise

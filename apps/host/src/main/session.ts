@@ -150,6 +150,15 @@ export class Session {
   /** The verification (and repair) of the LAST coding answer, if still running. */
   private verifyInFlight: AbortController | null = null;
 
+  /**
+   * Bumped on every stop(). An ASR upload can be in flight for up to 30s, and
+   * stop() deliberately flushes buffered audio into one - so without this the
+   * previous interview's speech arrives during the NEXT session: broadcast as a
+   * live caption, added to the freshly-cleared transcript, and offered to the
+   * new turn gate, which answers the old interview's question.
+   */
+  private generation = 0;
+
   private inFlight: AbortController | null = null;
   /** True while a screenshot or manual answer is running - protects it from
    *  being aborted by an automatic turn-gate answer. */
@@ -223,7 +232,17 @@ export class Session {
     this.ticker = null;
     this.inFlight?.abort();
     this.inFlight = null;
+    // These MUST be cleared here too. answer()'s finally only clears them when
+    // `this.inFlight === ac`, which can never match once we have nulled the
+    // field above - abort() is synchronous, the continuation is a later
+    // microtask. Leaving inFlightProtected stuck at true made every subsequent
+    // turn-gate answer silently skip for the life of the process: captions kept
+    // scrolling on the phone, and not one answer ever appeared.
+    this.inFlightProtected = false;
+    this.inFlightKind = null;
     this.verifyInFlight?.abort();
+    // Anything still in flight belongs to the session that just ended.
+    this.generation++;
 
     // Flush anything still buffered so the tail of the conversation is not lost.
     for (const [source, ch] of this.channels) {
@@ -379,6 +398,7 @@ export class Session {
   }
 
   private async onChunk(source: AudioSource, ch: ChannelState, chunk: Chunk): Promise<void> {
+    const gen = this.generation;
     const parts: Int16Array[] = [];
     let total = 0;
     for (const u of chunk.utterances) {
@@ -418,6 +438,15 @@ export class Session {
       this.ledger.asrUsd += result.costUsd;
       this.ledger.billedAudioSeconds += chunk.billedMs / 1000;
       this.ledger.actualAudioSeconds += result.audioSeconds;
+
+      // The session ended while this upload was in flight. Cost is still real
+      // and stays on the ledger, but the WORDS belong to the interview that is
+      // over: broadcasting them would caption the previous conversation into
+      // this one, and offering them to the gate would answer its question.
+      if (gen !== this.generation) {
+        this.log(`discarded an ASR result from a previous session ("${result.text.slice(0, 40)}")`);
+        return;
+      }
 
       // English-only: drop anything Whisper detected as another language. This
       // is what stops background Portuguese/Hindi/TV speech reaching the phone.
@@ -858,6 +887,10 @@ export class Session {
       extra: { attempt?: number; code?: string; detail?: string } = {},
     ): void => this.hub.broadcast({ t: 'answer.verify', answerId: args.answerId, status, ...extra });
 
+    /** Re-fence a block so the phone can display exactly what we executed. */
+    const fencedBlock = (b: { lang: 'python' | 'node'; source: string }): string =>
+      `\`\`\`${b.lang === 'python' ? 'python' : 'javascript'}\n${b.source}\n\`\`\``;
+
     // First fenced block we can actually execute (python/node); the §CODE
     // contract asks for exactly one, but the model is not always obedient.
     const runnableBlock = (text: string): { lang: 'python' | 'node'; source: string } | null => {
@@ -913,6 +946,13 @@ export class Session {
       }
       if (run.passed) {
         this.log(`code verify: PASSED first run (${run.ranWith})`);
+        // Send the block we actually EXECUTED before badging it green. The
+        // phone renders the FIRST fence; runnableBlock picks the first RUNNABLE
+        // one. When the model emits an untagged illustration block ahead of the
+        // real solution - which runnableBlock exists to tolerate - those are
+        // different blocks, and a "tests passed" badge would sit over code that
+        // was never run, with Copy handing it to the interviewer.
+        send('corrected', { code: fencedBlock(block) });
         send('passed', { attempt: 0 });
         return;
       }
@@ -953,9 +993,8 @@ export class Session {
         if (vc.signal.aborted) return;
         if (run.passed) {
           // Only a re-verified program ever replaces what is on the phone.
-          const fenceTag = block.lang === 'python' ? 'python' : 'javascript';
           this.log(`code verify: fix attempt ${attempt} PASSED (${run.ranWith})`);
-          send('corrected', { attempt, code: `\`\`\`${fenceTag}\n${block.source}\n\`\`\`` });
+          send('corrected', { attempt, code: fencedBlock(block) });
           send('passed', { attempt });
           return;
         }

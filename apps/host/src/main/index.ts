@@ -88,6 +88,9 @@ let sessionObj: Session | null = null;
 let secrets: SecretStore | null = null;
 let licenseObj: LicenseManager | null = null;
 let lastSignature = '';
+/** Kept so the server can be re-created verbatim after a network change. */
+let serverOpts: Parameters<typeof startServer>[0] | null = null;
+let rebinding = false;
 
 const logLines: string[] = [];
 function log(line: string): void {
@@ -158,6 +161,40 @@ function registerHotkey(preferred?: string): void {
     }
   }
   log('no screenshot hotkey could be registered - use the Screenshot button, or the phone');
+}
+
+/**
+ * Re-bind the HTTPS server after the machine's addresses change.
+ *
+ * The listeners AND the leaf certificate's SANs are pinned to the addresses
+ * that existed at startup, while the pairing QR is built from the CURRENT ones.
+ * Move from the desk Wi-Fi to the interview room's (or to a phone hotspot,
+ * which the pairing tab itself recommends) and the QR points at a socket
+ * nothing is listening on: the phone gets ERR_CONNECTION_REFUSED and only a
+ * restart fixes it.
+ *
+ * Rebinding drops every connected socket, so it is deliberately NOT done while
+ * a session is running or a device is paired and live - losing the phone
+ * mid-interview is far worse than a stale QR. In that case just say so.
+ */
+async function rebindAfterNetworkChange(): Promise<void> {
+  if (!serverOpts || rebinding) return;
+  const live = (hub?.deviceList ?? []).length;
+  if (sessionObj?.status.running || live > 0) {
+    log('network changed, but a session/device is live - not rebinding. Restart to re-pair.');
+    return;
+  }
+  rebinding = true;
+  try {
+    await server?.close();
+    server = await startServer(serverOpts);
+    log(`network changed - now listening on ${server.addresses.join('  ')}`);
+  } catch (e) {
+    log(`rebind after network change FAILED: ${String(e)} - restart the app to pair`);
+  } finally {
+    rebinding = false;
+    pushStatus();
+  }
 }
 
 function pushStatus(): void {
@@ -453,14 +490,15 @@ app.whenReady().then(async () => {
   createCaptureWindow();
   createTray();
 
+  serverOpts = {
+    certDir: join(app.getPath('userData'), 'certs'),
+    staticDir: join(import.meta.dirname, '../pwa'),
+    pairing,
+    hub,
+    onLog: log,
+  };
   try {
-    server = await startServer({
-      certDir: join(app.getPath('userData'), 'certs'),
-      staticDir: join(import.meta.dirname, '../pwa'),
-      pairing,
-      hub,
-      onLog: log,
-    });
+    server = await startServer(serverOpts);
   } catch (e) {
     log(`server failed to start: ${String(e)}`);
   }
@@ -472,6 +510,7 @@ app.whenReady().then(async () => {
     const sig = interfaceSignature();
     if (sig !== lastSignature) {
       lastSignature = sig;
+      void rebindAfterNetworkChange();
       pushStatus();
     }
     pairing?.sweep();
@@ -499,8 +538,20 @@ app.whenReady().then(async () => {
 
 ipcMain.handle('pair:new', async () => {
   if (!pairing || !server) return null;
-  const token = pairing.issue();
   const hosts = qrCandidates();
+  // With no non-virtual IPv4 (Wi-Fi off, or only Hyper-V/WSL adapters up) this
+  // used to build a QR for the literal https://undefined:18443/ and burn a
+  // pairing token doing it.
+  if (hosts.length === 0) {
+    log('no reachable LAN address - connect to Wi-Fi before generating a pairing code');
+    return null;
+  }
+  // A QR for an address the server never bound to is a dead link; say so rather
+  // than let it fail on the phone as ERR_CONNECTION_REFUSED.
+  if (server.addresses.length > 0 && !server.addresses.includes(hosts[0]!)) {
+    log(`WARNING: pairing at ${hosts[0]} but listening on ${server.addresses.join(', ')} - restart if the phone cannot connect`);
+  }
+  const token = pairing.issue();
   const payload: PairPayload = {
     v: PROTOCOL_VERSION,
     h: hosts,
@@ -577,6 +628,21 @@ ipcMain.on('capture:pcm', (_e, source: AudioSource, buf: ArrayBuffer) => {
   sessionObj?.pushAudio(source, new Int16Array(buf));
 });
 ipcMain.on('capture:log', (_e, line: string) => log(`capture: ${line}`));
+/**
+ * A capture channel came up or went down in the hidden renderer. Routed into
+ * setChannel, which re-broadcasts consent - so the recording indicator on every
+ * phone reflects what is ACTUALLY being captured rather than what was asked
+ * for. Without this a failed system-audio bind left the bar claiming to record
+ * call audio while the interviewer was never transcribed again.
+ */
+ipcMain.on('capture:channel', (_e, source: AudioSource, on: boolean) => {
+  // The devicechange handler is debounced, so one of its timers can still fire
+  // after the session stopped. Do not open a channel on a stopped session.
+  if (!sessionObj?.status.running) return;
+  if (!on) log(`capture: ${source} is DOWN - dropping it from the session`);
+  sessionObj.setChannel(source, on);
+  pushStatus();
+});
 
 /** Keys never travel back out - only a masked summary ever crosses IPC. */
 ipcMain.handle('keys:set', async (_e, provider: ProviderId, key: string) => {

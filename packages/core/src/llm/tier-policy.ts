@@ -197,7 +197,12 @@ export function answerModelForTurn(args: {
       args.preference === 'accurate' ? 'claude-accuracy' : 'claude-primary';
     return { modelKey, usedBreaker: false };
   }
-  if (args.preference === 'best') {
+  // Only take the Claude tier ladder when there IS a Claude key. modelKeyForTier
+  // can only return claude-fast/claude-primary, so without this guard the
+  // default preference ('best') hands an Anthropic model to an operator who has
+  // only Groq or OpenAI, and every single turn ends in "no anthropic API key
+  // configured" instead of degrading through chooseAnswerModel's ladder.
+  if (args.preference === 'best' && args.hasKey('anthropic')) {
     // A turn we deliberately slowed down is not evidence that the primary tier
     // is slow. Coding and system design run at 'xhigh'/'max' effort by choice
     // (see effortForKind), and thinking lands inside the measured TTFT - so

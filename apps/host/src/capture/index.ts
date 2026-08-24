@@ -146,8 +146,13 @@ window.ic.onCaptureStart(async (channels: string[]) => {
     try {
       if (c === 'system_audio') await startSystemAudio();
       else if (c === 'host_mic') await startMic();
+      window.ic.captureChannel(c, true);
     } catch (e) {
       log(`${c} FAILED: ${e instanceof Error ? e.message : String(e)}`);
+      // Tell main, or the consent bar on every phone keeps asserting we are
+      // recording a channel that is dead - a red "Recording call audio" with a
+      // running timer over a capture that never started.
+      window.ic.captureChannel(c, false);
     }
   }
 });
@@ -177,8 +182,13 @@ navigator.mediaDevices?.addEventListener('devicechange', () => {
     stopChannel('system_audio');
     try {
       await startSystemAudio();
+      window.ic.captureChannel('system_audio', true);
     } catch (e) {
       log(`system-audio restart FAILED: ${e instanceof Error ? e.message : String(e)}`);
+      // This is the case the handler exists for - a headset connecting - so a
+      // failure here is exactly when the interviewer stops being transcribed.
+      // The phone must stop claiming otherwise.
+      window.ic.captureChannel('system_audio', false);
     }
   }, 900);
 });

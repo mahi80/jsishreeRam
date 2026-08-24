@@ -163,6 +163,49 @@ describe('answerModelForTurn', () => {
     }
   });
 
+  /**
+   * 'best' is the DEFAULT and is not persisted, so every launch returns to it.
+   * modelKeyForTier can only return Anthropic models, so without a hasKey guard
+   * an operator with only Groq/OpenAI got "no anthropic API key configured" on
+   * every single turn instead of degrading through the ladder.
+   */
+  it("degrades 'best' to a reachable model when there is no Anthropic key", () => {
+    const groqOnly = answerModelForTurn({
+      preference: 'best',
+      tier: 'primary',
+      needsVision: false,
+      kind: 'factual',
+      forceOpusForCoding: true,
+      hasKey: keys('groq'),
+    });
+    expect(CHAT_MODELS[groqOnly.modelKey].provider).toBe('groq');
+
+    // A screenshot still needs a model that can see.
+    const shot = answerModelForTurn({
+      preference: 'best',
+      tier: 'primary',
+      needsVision: true,
+      kind: 'general',
+      forceOpusForCoding: true,
+      hasKey: keys('openai'),
+    });
+    expect(CHAT_MODELS[shot.modelKey].provider).toBe('openai');
+    expect(CHAT_MODELS[shot.modelKey].acceptsImages).toBe(true);
+  });
+
+  it("keeps 'best' on Claude when the Anthropic key IS present", () => {
+    const r = answerModelForTurn({
+      preference: 'best',
+      tier: 'primary',
+      needsVision: false,
+      kind: 'factual',
+      forceOpusForCoding: true,
+      hasKey: all,
+    });
+    expect(r.modelKey).toBe('claude-primary');
+    expect(r.usedBreaker).toBe(true);
+  });
+
   it('does not force Opus when the flag is off', () => {
     const r = answerModelForTurn({
       preference: 'fastest',

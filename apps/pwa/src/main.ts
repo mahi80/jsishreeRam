@@ -124,6 +124,12 @@ async function connect(): Promise<void> {
   ws.onclose = () => {
     setRecording(null);
     stopMic();
+    // Close out whatever was streaming. The host does not buffer or replay -
+    // it keeps writing into the dead socket - so resuming into the same
+    // accumulator after reconnecting would splice the missing middle out of the
+    // text with no marker at all, and an answer that FINISHED during the outage
+    // would leave its bubble pulsing "Thinking…" for the rest of the session.
+    retireCurrent('Connection dropped — this answer is incomplete.');
     setTimeout(() => void connect(), reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 10_000);
   };
@@ -315,6 +321,29 @@ function newAnswer(answerId: string, questionLabel?: string, kindLabel?: string)
   return view;
 }
 
+/**
+ * Terminate the bubble currently in flight, because nothing on the wire is ever
+ * going to finish it. Two cases reach here: the socket dropped, and a newer
+ * question superseded this one. In both the host's answer.end either never
+ * arrives or arrives with an id that no longer matches `current`, so without
+ * this the bubble keeps its "Thinking…" animation forever - and if it had
+ * already streamed text, that half-answer reads as a finished one.
+ */
+function retireCurrent(note: string): void {
+  if (!current) return;
+  current.quick.classList.remove('thinking');
+  if (!current.sawDelta) {
+    current.root.remove();
+    answersById.delete(current.answerId);
+  } else {
+    const warn = document.createElement('div');
+    warn.className = 'truncated';
+    warn.textContent = note;
+    current.root.appendChild(warn);
+  }
+  current = null;
+}
+
 function renderAnswer(v: AnswerView): void {
   v.quick.textContent = v.acc.quick.trim();
 
@@ -359,6 +388,13 @@ function handle(msg: ServerMsg): void {
       // The frame path sends two starts (a "reading screenshot" placeholder,
       // then the real model) with the SAME id - only build one bubble.
       if (current?.answerId === msg.answerId) break;
+
+      // The host aborts the old turn and starts the new one in the SAME tick,
+      // so the superseded answer.end always arrives AFTER this message and gets
+      // dropped by the id guard in the answer.end case. Close the old bubble
+      // out here instead - after the dedupe above, so the frame path's second
+      // start does not retire the bubble it just created.
+      retireCurrent('Superseded by a newer question.');
 
       const q = msg.question.trim();
       let header: string | undefined;
