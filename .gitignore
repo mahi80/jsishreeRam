@@ -7,6 +7,10 @@ dist/
 out/
 release/
 build/
+# ...but apps/host/build is electron-builder's buildResources - SOURCE assets,
+# not output. The app icon lives there, and electron-builder.yml names it
+# explicitly, so ignoring it would break the build on a fresh clone.
+!apps/host/build/
 *.asar
 dev-dist/
 

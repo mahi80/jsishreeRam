@@ -46,7 +46,9 @@ win:
     - target: nsis
       arch:
         - x64 # Lunar Lake and every mainstream Windows laptop is x86-64.
-  # icon: build/icon.ico   # optional; a default is used if absent
+  # Multi-size (16-256) ico built from build/icon-src.png - see build/README.md
+  # to regenerate it if the artwork changes.
+  icon: build/icon.ico
 
 nsis:
   oneClick: false
