@@ -80,6 +80,12 @@ export const AnswerRequest = z.object({
   /** Absent = use the current transcript tail. */
   question: z.string().max(2000).optional(),
   withFrame: z.boolean(),
+  /**
+   * The question is the CANDIDATE's own spoken question (phone-mic voice ask),
+   * transcribed by ASR. Tells the host to frame it as "interpret my intent even
+   * if the transcript is rough" rather than as an interviewer question.
+   */
+  voiceAsk: z.boolean().optional(),
 });
 
 /**
@@ -230,6 +236,22 @@ export const AnswerEnd = z.object({
     .optional(),
 });
 
+/**
+ * Backend verification of a coding answer, sent AFTER answer.end (the code ran
+ * against its own tests in a sandbox). Additive - old phones drop it safely.
+ */
+export const AnswerVerify = z.object({
+  ...envelope,
+  t: z.literal('answer.verify'),
+  answerId: z.string(),
+  status: z.enum(['running', 'passed', 'failed', 'corrected', 'skipped']),
+  /** Which fix attempt this is (0 = the original run). */
+  attempt: z.number().int().nonnegative().optional(),
+  /** Present only on 'corrected': the full fenced replacement code block. */
+  code: z.string().optional(),
+  detail: z.string().max(512).optional(),
+});
+
 export const CaptureRequest = z.object({
   ...envelope,
   t: z.literal('capture.request'),
@@ -273,6 +295,7 @@ export const ServerMessage = z.discriminatedUnion('t', [
   AnswerStart,
   AnswerDelta,
   AnswerEnd,
+  AnswerVerify,
   CaptureRequest,
   HostError,
   Ping,

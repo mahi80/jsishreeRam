@@ -1,4 +1,12 @@
-import { CHAT_MODELS, ROUTING, type ChatModelKey } from './models.ts';
+import {
+  CHAT_MODELS,
+  ROUTING,
+  chooseAnswerModel,
+  type AnswerPreference,
+  type ChatModelKey,
+  type ProviderId,
+} from './models.ts';
+import type { QuestionKind } from '../pipeline/question-kind.ts';
 
 /**
  * Latency circuit breaker for the answer model.
@@ -148,6 +156,39 @@ export function modelKeyForTier(tier: Tier, withFrame: boolean): ChatModelKey {
     return tier === 'fast' ? ROUTING.answerFast : ROUTING.answerWithFrame;
   }
   return tier === 'fast' ? ROUTING.answerFast : ROUTING.answerDefault;
+}
+
+export interface AnswerModelChoice {
+  modelKey: ChatModelKey;
+  /** Whether this turn's TTFT should feed the latency breaker (only unforced 'best'). */
+  usedBreaker: boolean;
+}
+
+/**
+ * Pick the answer model for a turn. Coding and screenshot turns are forced to
+ * Opus (claude-primary) when `forceOpusForCoding` is set: correctness on a
+ * coding problem matters more than latency, so they ignore BOTH the speed
+ * preference and the latency breaker. `usedBreaker` tells the caller whether to
+ * feed this turn's TTFT back into the breaker - only the unforced 'best' path.
+ */
+export function answerModelForTurn(args: {
+  preference: AnswerPreference;
+  tier: Tier;
+  needsVision: boolean;
+  kind: QuestionKind;
+  forceOpusForCoding: boolean;
+  hasKey: (p: ProviderId) => boolean;
+}): AnswerModelChoice {
+  if (args.forceOpusForCoding && (args.needsVision || args.kind === 'coding')) {
+    return { modelKey: 'claude-primary', usedBreaker: false };
+  }
+  if (args.preference === 'best') {
+    return { modelKey: modelKeyForTier(args.tier, args.needsVision), usedBreaker: true };
+  }
+  return {
+    modelKey: chooseAnswerModel(args.preference, args.needsVision, args.hasKey),
+    usedBreaker: false,
+  };
 }
 
 /** Guard: never route a frame to a model that cannot see it. */

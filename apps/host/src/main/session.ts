@@ -13,14 +13,12 @@ import {
 import {
   buildAsrPrompt,
   correctTranscript,
-  chooseAnswerModel,
+  answerModelForTurn,
   classifyKind,
   stripLeadingPleasantry,
-  modelKeyForTier,
   shouldInjectPriorAnswer,
   CHAT_MODELS,
   type AnswerPreference,
-  type ChatModelKey,
   type ProviderId,
   type QuestionKind,
 } from '@ic/core';
@@ -453,7 +451,7 @@ export class Session {
   // -------------------------------------------------------------------------
 
   /** Manual "answer now" from a device or the desktop. */
-  answerNow(question?: string): void {
+  answerNow(question?: string, voiceAsk = false): void {
     // Prefer the far end, but fall back to ANY channel. Looking only at
     // system_audio meant that when rehearsing alone - where every segment
     // arrives on the microphone - this found nothing and silently did
@@ -478,7 +476,7 @@ export class Session {
     }
     // Classify on the greeting-stripped text so the manual/phone path matches
     // the turn-gate path (which classifies after stripLeadingPleasantry).
-    void this.answer(q, 'manual', undefined, classifyKind(stripLeadingPleasantry(q)).kind);
+    void this.answer(q, 'manual', undefined, classifyKind(stripLeadingPleasantry(q)).kind, voiceAsk);
   }
 
   /**
@@ -563,6 +561,7 @@ export class Session {
     triggeredBy: 'turn_gate' | 'manual' | 'frame',
     frame?: CapturedFrame,
     kind: QuestionKind = 'general',
+    voiceAsk = false,
   ): Promise<void> {
     // Single license choke point: no answer is produced by any path - IPC,
     // hotkey, phone answer.request, or a phone camera frame - without this.
@@ -581,11 +580,18 @@ export class Session {
     // Pick the model. 'best' keeps the Claude opus<->haiku latency breaker;
     // 'fastest'/'balanced' route to Groq (text) or OpenAI (vision), falling
     // back through the ladder to whatever the operator actually has a key for.
-    const useBreaker = this.answerPreference === 'best';
+    // Coding and screenshot turns are forced to Opus (correctness over latency),
+    // ignoring the speed preference and the latency breaker.
     const tier = this.tierPolicy.next(now);
-    const modelKey: ChatModelKey = useBreaker
-      ? modelKeyForTier(tier, needsVision)
-      : chooseAnswerModel(this.answerPreference, needsVision, (p) => this.hasKey(p));
+    const { modelKey, usedBreaker } = answerModelForTurn({
+      preference: this.answerPreference,
+      tier,
+      needsVision,
+      kind,
+      forceOpusForCoding: true,
+      hasKey: (p) => this.hasKey(p),
+    });
+    const useBreaker = usedBreaker;
     const provider = CHAT_MODELS[modelKey].provider;
 
     const apiKey = this.secrets.get(provider);
@@ -627,6 +633,10 @@ export class Session {
 
     const answerId = randomUUID();
     const state = this.tierPolicy.state;
+    // When a turn was forced to Opus (coding/frame), the breaker's tier is not
+    // what actually ran - report the truth so the phone badge is honest.
+    const reportTier = !useBreaker && modelKey === 'claude-primary' ? 'primary' : state.tier;
+    const reportDegraded = !useBreaker && modelKey === 'claude-primary' ? false : state.degraded;
     if (frame) {
       // Tell the phone the model is reading the screenshot, and send a
       // thumbnail so you can SEE what was captured. The ~4s vision latency then
@@ -639,8 +649,8 @@ export class Session {
         model: 'reading screenshot',
         triggeredBy,
         kind,
-        tier: state.tier,
-        degraded: state.degraded,
+        tier: reportTier,
+        degraded: reportDegraded,
         preview: thumbnailDataUrl(frame.data),
       });
     }
@@ -655,8 +665,8 @@ export class Session {
         model,
         triggeredBy,
         kind,
-        tier,
-        degraded: state.degraded,
+        tier: reportTier,
+        degraded: reportDegraded,
       });
     const onFirstToken = (ttft: number) => {
       this.lastTtftMs = ttft;
@@ -684,6 +694,7 @@ export class Session {
                 profile: this.profile,
                 kind,
                 priorAnswer,
+                voiceAsk,
                 signal: ac.signal,
               },
               {
@@ -702,6 +713,7 @@ export class Session {
                 profile: this.profile,
                 kind,
                 priorAnswer,
+                voiceAsk,
                 signal: ac.signal,
               },
               {

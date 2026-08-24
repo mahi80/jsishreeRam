@@ -4,7 +4,10 @@ import {
   buildUserMessage,
   shouldInjectPriorAnswer,
   buildSystemPrompt,
+  buildCodingSystemPrompt,
   maxTokensForKind,
+  detectRunLang,
+  verdictFromRun,
 } from '@ic/core';
 
 describe('selectPrompt', () => {
@@ -20,10 +23,10 @@ describe('selectPrompt', () => {
     expect(p).toMatch(/tradeoffs/i);
     expect(p).toMatch(/scales/i);
   });
-  it('coding prompt demands complexity + runnable code', () => {
+  it('coding prompt demands complexity + a self-contained program', () => {
     const p = selectPrompt('coding', false);
     expect(p).toMatch(/time and space/i);
-    expect(p).toMatch(/complete and runnable/i);
+    expect(p).toMatch(/self-contained/i);
   });
   it('factual prompt prefers a short answer', () => {
     const p = selectPrompt('factual', false);
@@ -59,6 +62,12 @@ describe('buildUserMessage', () => {
     const m = buildUserMessage({ context: 'CTX', question: 'why?', withImage: false, priorAnswer: 'PRIOR' });
     expect(m.startsWith('Your previous answer (for a follow-up):\nPRIOR\n\n')).toBe(true);
   });
+  it('frames a voice ask as the speaker’s own transcribed question', () => {
+    const m = buildUserMessage({ context: 'CTX', question: 'whats the time complexity', withImage: false, voiceAsk: true });
+    expect(m).toMatch(/asked you this out loud/i);
+    expect(m).toContain('whats the time complexity');
+    expect(m).not.toContain('Answer this:');
+  });
 });
 
 describe('shouldInjectPriorAnswer', () => {
@@ -70,6 +79,40 @@ describe('shouldInjectPriorAnswer', () => {
   it('does not inject when stale or absent', () => {
     expect(shouldInjectPriorAnswer('follow_up', now - 200_000, now)).toBe(false);
     expect(shouldInjectPriorAnswer('follow_up', 0, now)).toBe(false);
+  });
+});
+
+describe('coding prompt is a runnable, verifiable contract', () => {
+  const p = buildCodingSystemPrompt();
+  it('requires a self-contained program that signals pass/fail by exit code', () => {
+    expect(p).toMatch(/self-contained/i);
+    expect(p).toContain('ALL TESTS PASSED');
+    expect(p).toMatch(/exit non-zero/i);
+  });
+  it('forbids stdin/network/filesystem/third-party', () => {
+    expect(p).toMatch(/never read stdin/i);
+  });
+  it('requires a one-line comment on every function', () => {
+    expect(p).toMatch(/every function a one-line comment/i);
+  });
+});
+
+describe('detectRunLang', () => {
+  it('maps python/js tags to a runtime', () => {
+    for (const t of ['python', 'py', 'py3', 'PYTHON']) expect(detectRunLang(t)).toBe('python');
+    for (const t of ['js', 'javascript', 'node', 'mjs']) expect(detectRunLang(t)).toBe('node');
+  });
+  it('returns null for languages we cannot run here', () => {
+    for (const t of ['ts', 'typescript', 'java', 'cpp', 'go', '']) expect(detectRunLang(t)).toBeNull();
+  });
+});
+
+describe('verdictFromRun', () => {
+  it('passes only on a clean exit 0 that did not time out', () => {
+    expect(verdictFromRun({ exitCode: 0, timedOut: false })).toBe(true);
+    expect(verdictFromRun({ exitCode: 1, timedOut: false })).toBe(false);
+    expect(verdictFromRun({ exitCode: 0, timedOut: true })).toBe(false);
+    expect(verdictFromRun({ exitCode: null, timedOut: false })).toBe(false);
   });
 });
 

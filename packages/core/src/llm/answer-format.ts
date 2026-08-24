@@ -193,8 +193,22 @@ export function buildCodingSystemPrompt(profile?: string): string {
     ``,
     `§QUICK must name the technique in one sentence (e.g. "Sliding window with a`,
     `hashmap of last-seen indices"). §POINTS must include the time and space`,
-    `complexity and the key insight. §CODE must be complete and runnable, not a`,
-    `sketch. §DETAIL should cover edge cases and how to talk through it.`,
+    `complexity and the key insight. §DETAIL should cover edge cases and how to`,
+    `talk through it.`,
+    ``,
+    `§CODE must be a COMPLETE, SELF-CONTAINED program a fresh machine can run with`,
+    `no arguments and no input:`,
+    `- Put the solution AND test cases you derive from the problem in ONE fenced`,
+    `  block, and put an ACCURATE language tag on the fence (python or javascript).`,
+    `- Give EVERY function a one-line comment saying what it does.`,
+    `- Embed all test inputs as literals. Never read stdin, the network, the`,
+    `  filesystem, or any third-party package.`,
+    `- Assert each test with the language's native assertion (Python assert,`,
+    `  JavaScript node:assert), run from a main entry point.`,
+    `- On success print exactly "ALL TESTS PASSED" and exit 0; on any failed`,
+    `  assertion the program must exit non-zero.`,
+    `- Use the language the problem requires; if none is specified, prefer Python`,
+    `  or JavaScript so the solution can be executed and verified.`,
     ``,
     FORMAT_RULES,
     groundingBlock(profile),
@@ -293,6 +307,16 @@ export interface UserMessageInput {
   withImage: boolean;
   /** The assistant's own last answer, injected for follow-ups. */
   priorAnswer?: string | undefined;
+  /**
+   * The question is the person's OWN spoken question (voice ask), transcribed by
+   * ASR. Frame it as "infer my intent even if the transcript is rough".
+   */
+  voiceAsk?: boolean | undefined;
+  /**
+   * A backend verification run failed; ask the model to fix its program given
+   * the previous code and the actual test output.
+   */
+  repair?: { previousProgram: string; output: string } | undefined;
 }
 
 /**
@@ -300,13 +324,28 @@ export interface UserMessageInput {
  * For image turns the provider wraps its own image block ahead of this text.
  */
 export function buildUserMessage(i: UserMessageInput): string {
+  // A verification run failed: ask for a corrected complete program, showing the
+  // previous code and the actual output. Overrides the normal ask framing.
+  if (i.repair) {
+    return (
+      `Recent conversation:\n${i.context}\n\n` +
+      `The program you gave was run and its tests FAILED. Fix it and return a ` +
+      `corrected COMPLETE program in the same section format, keeping the ` +
+      `runnable-with-tests contract.\n\n--- your program ---\n${i.repair.previousProgram}\n\n` +
+      `--- actual output ---\n${i.repair.output}`
+    );
+  }
   const prior = i.priorAnswer
     ? `Your previous answer (for a follow-up):\n${i.priorAnswer}\n\n`
     : '';
   const ctx = `Recent conversation:\n${i.context}\n\n`;
   const ask = i.withImage
     ? `Screen capture above. What is being asked: ${i.question}`
-    : `Answer this: ${i.question}`;
+    : i.voiceAsk
+      ? `I am the person you are helping, and I asked you this out loud - it was ` +
+        `transcribed from my speech so it may be imperfect or clipped. Work out ` +
+        `what I actually mean and answer it directly and concisely:\n\n${i.question}`
+      : `Answer this: ${i.question}`;
   return prior + ctx + ask;
 }
 
@@ -347,4 +386,24 @@ export function maxTokensForKind(kind: QuestionKind): number {
   if (kind === 'coding' || kind === 'system_design') return 8192;
   if (kind === 'behavioral') return 6144;
   return 4096;
+}
+
+/** A runnable runtime for backend verification of generated code. */
+export type RunLang = 'python' | 'node';
+
+/**
+ * Map a fenced-code language tag to a runtime we can execute, or null when the
+ * code is not runnable here (TypeScript, Java, C++, …) - those fall back to an
+ * unverified answer.
+ */
+export function detectRunLang(fenceTag: string): RunLang | null {
+  const t = fenceTag.trim().toLowerCase();
+  if (['python', 'py', 'py3', 'python3'].includes(t)) return 'python';
+  if (['js', 'javascript', 'mjs', 'cjs', 'node'].includes(t)) return 'node';
+  return null;
+}
+
+/** A verification run passed iff it finished (not timed out) with exit code 0. */
+export function verdictFromRun(r: { exitCode: number | null; timedOut: boolean }): boolean {
+  return !r.timedOut && r.exitCode === 0;
 }

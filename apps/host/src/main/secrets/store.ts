@@ -35,6 +35,8 @@ interface Stored {
   validatedAt: Partial<Record<ProviderId, string>>;
   /** Non-secret, but stored here so all persisted config lives in one place. */
   preferredHotkey?: string;
+  /** Whether to run & verify generated code in the backend. Default ON. */
+  runCodeChecks?: boolean;
 }
 
 export class SecretStore {
@@ -142,6 +144,18 @@ export class SecretStore {
   setPreferredHotkey(accel: string): void {
     this.load();
     this.cache.preferredHotkey = accel;
+    this.persist();
+  }
+
+  /** Backend code verification is ON by default; the user can turn it off. */
+  runCodeChecksEnabled(): boolean {
+    this.load();
+    return this.cache.runCodeChecks ?? true;
+  }
+
+  setRunCodeChecks(on: boolean): void {
+    this.load();
+    this.cache.runCodeChecks = on;
     this.persist();
   }
 

@@ -333,6 +333,8 @@ function handle(msg: ServerMsg): void {
     case 'transcript.segment':
       // Continuous live captions in the thread - this IS the real-time STT.
       caption(msg.source === 'system_audio' ? 'Them' : 'You', msg.text);
+      // While a voice-ask is listening, accumulate what YOU say (phone mic).
+      if (askMode && msg.source !== 'system_audio') askBuffer += (askBuffer ? ' ' : '') + msg.text;
       break;
 
     case 'answer.start': {
@@ -422,6 +424,11 @@ let micStream: MediaStream | null = null;
 let micCtx: AudioContext | null = null;
 let micNode: AudioWorkletNode | null = null;
 
+// Voice ask: tap to start listening on the phone mic, tap again to stop and
+// send what you said as your own question (framed for ASR intent on the host).
+let askMode = false;
+let askBuffer = '';
+
 const MIC_WORKLET = `
 class Tap extends AudioWorkletProcessor {
   constructor(){ super(); this.buf = new Float32Array(320); this.n = 0; }
@@ -469,9 +476,6 @@ async function startMic(): Promise<void> {
     if (ws?.readyState === WebSocket.OPEN) ws.send(ev.data);
   };
   src.connect(micNode);
-
-  $('micBtn').textContent = 'Stop phone mic';
-  $('micBtn').classList.add('active');
 }
 
 function stopMic(): void {
@@ -483,8 +487,34 @@ function stopMic(): void {
   micStream = null;
   micNode = null;
   micCtx = null;
-  $('micBtn').textContent = 'Phone mic';
-  $('micBtn').classList.remove('active');
+}
+
+function startVoiceAsk(): void {
+  askMode = true;
+  askBuffer = '';
+  void startMic();
+  const b = $('voiceBtn');
+  b.textContent = 'Stop & ask';
+  b.classList.add('active');
+}
+
+function finishVoiceAsk(): void {
+  askMode = false;
+  const b = $('voiceBtn');
+  b.textContent = 'Voice ask';
+  b.classList.remove('active');
+  stopMic();
+  // Wait for the final flushed caption(s) after the mic closes, then send what
+  // you said as your own (voice) question - the host frames it for ASR intent.
+  setTimeout(() => {
+    const q = askBuffer.trim();
+    askBuffer = '';
+    if (!q) {
+      bubble('shot', 'Copilot', 'Did not catch your question — tap Voice ask and try again.');
+      return;
+    }
+    send({ t: 'answer.request', withFrame: false, question: q, voiceAsk: true });
+  }, 1800);
 }
 
 // -----------------------------------------------------------------------------
@@ -538,9 +568,12 @@ $('askBtn').addEventListener('click', () => {
   send({ t: 'answer.request', withFrame: false });
 });
 
-$('micBtn').addEventListener('click', () => {
-  if (micStream) stopMic();
-  else void startMic();
+$('voiceBtn').addEventListener('click', () => {
+  if (askMode) finishVoiceAsk();
+  else {
+    if (notConnected()) return;
+    startVoiceAsk();
+  }
 });
 
 $('jump').addEventListener('click', scrollToBottom);

@@ -408,7 +408,7 @@ app.whenReady().then(async () => {
         // laptop keyboard mid-interview.
         if (!ensureLicensed()) return;
         if (msg.withFrame) void sessionObj?.answerFromScreen();
-        else sessionObj?.answerNow(msg.question);
+        else sessionObj?.answerNow(msg.question, msg.voiceAsk);
       } else if (msg.t === 'capture.declined') {
         log(`capture declined by ${d.name}: ${msg.reason}`);
       }

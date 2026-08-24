@@ -36,6 +36,8 @@ export interface OpenAiChatRequest {
   kind?: QuestionKind | undefined;
   /** The assistant's own last answer, injected for a follow-up ("why that?"). */
   priorAnswer?: string | undefined;
+  /** The candidate's own spoken question (voice ask) - frame for ASR intent. */
+  voiceAsk?: boolean | undefined;
   signal?: AbortSignal;
 }
 
@@ -93,6 +95,7 @@ export async function generateAnswerOpenAiCompat(
     question: req.question,
     withImage,
     priorAnswer: req.priorAnswer,
+    voiceAsk: req.voiceAsk,
   });
 
   // OpenAI multimodal content: text plus an inline data-URL image.
