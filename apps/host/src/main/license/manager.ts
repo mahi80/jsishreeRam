@@ -43,6 +43,16 @@ export interface LicenseStatus {
   offlineGrace: boolean;
   /** Human-readable note for the gate UI (e.g. why it is locked). */
   message: string | null;
+  /**
+   * Days left on the built-in free trial, or null when not on one.
+   *
+   * Exposed as a NUMBER rather than left inside `message`, because the panel
+   * only renders `message` while the app is LOCKED - so a trial user, who is
+   * licensed, saw a plain "licensed" badge and no hint that a clock was
+   * running. The one thing a trial user needs to know was the one thing not
+   * on screen.
+   */
+  trialDaysLeft: number | null;
 }
 
 export class LicenseManager {
@@ -52,6 +62,7 @@ export class LicenseManager {
   private plan: string | null = null;
   private offlineGrace = false;
   private message: string | null = null;
+  private trialDaysLeft: number | null = null;
 
   constructor(
     userDataDir: string,
@@ -82,6 +93,7 @@ export class LicenseManager {
       plan: this.plan,
       offlineGrace: this.offlineGrace,
       message: this.message,
+      trialDaysLeft: this.trialDaysLeft,
     };
   }
 
@@ -164,11 +176,13 @@ export class LicenseManager {
     this.licensedFlag = true;
     this.plan = result.payload.plan ?? null;
     this.offlineGrace = result.stale;
-    this.message = isTrial
-      ? this.trialMessage(result.payload.exp, effectiveNow)
-      : result.stale
-        ? 'Licensed (offline). Will re-verify when back online.'
-        : null;
+    if (isTrial) {
+      this.message = this.trialMessage(result.payload.exp, effectiveNow);
+    } else {
+      // A real licence is not a trial - clear any countdown left from one.
+      this.trialDaysLeft = null;
+      this.message = result.stale ? 'Licensed (offline). Will re-verify when back online.' : null;
+    }
     this.log(`licence OK${isTrial ? ' (trial)' : ''}${result.stale ? ' (offline grace)' : ''}`);
     // Refresh online if the receipt is stale OR the clock was wound back, so a
     // revoked licence cannot be kept alive indefinitely by clock games. A trial
@@ -239,6 +253,7 @@ export class LicenseManager {
   /** "Free trial - N days left." Days are rounded up, so day one reads as the full term. */
   private trialMessage(expSec: number, nowMs: number): string {
     const left = Math.max(0, Math.ceil((expSec * 1000 - nowMs) / DAY_MS));
+    this.trialDaysLeft = left;
     return `Free trial - ${left} ${left === 1 ? 'day' : 'days'} left. Email ${SUPPORT} to buy a licence.`;
   }
 
@@ -349,6 +364,7 @@ export class LicenseManager {
     this.licensedFlag = false;
     this.plan = null;
     this.offlineGrace = false;
+    this.trialDaysLeft = null;
     this.message = message;
   }
 }

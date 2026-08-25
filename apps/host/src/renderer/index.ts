@@ -49,6 +49,7 @@ interface Status {
     plan: string | null;
     offlineGrace: boolean;
     message: string | null;
+    trialDaysLeft: number | null;
   } | null;
 }
 
@@ -302,10 +303,28 @@ function renderLicenseGate(lic: Status['license']): void {
   const badge = $('licenseBadge');
   if (lic.enabled) {
     badge.classList.remove('hidden');
-    badge.textContent = lic.licensed ? (lic.offlineGrace ? 'licensed · offline' : 'licensed') : 'not activated';
-    badge.className = `badge ${lic.licensed ? 'ok' : 'bad'}`;
+    // A trial user is "licensed", so the badge used to read exactly like a paid
+    // one and the countdown - the single thing they need to know - appeared
+    // nowhere, because the gate that renders `message` is hidden while
+    // licensed. Show the days, in amber, so it is obvious a clock is running.
+    if (lic.licensed && lic.trialDaysLeft !== null) {
+      const d = lic.trialDaysLeft;
+      badge.textContent = d === 0 ? 'trial · last day' : `trial · ${d} ${d === 1 ? 'day' : 'days'} left`;
+      badge.className = 'badge warn';
+    } else {
+      badge.textContent = lic.licensed ? (lic.offlineGrace ? 'licensed · offline' : 'licensed') : 'not activated';
+      badge.className = `badge ${lic.licensed ? 'ok' : 'bad'}`;
+    }
   } else {
     badge.classList.add('hidden');
+  }
+
+  // Surface the licence note whenever there is one - not only when locked.
+  const note = $('licenseNote');
+  if (note) {
+    const show = !locked && !!lic.message;
+    note.classList.toggle('hidden', !show);
+    if (show) note.textContent = lic.message;
   }
 
   if (locked) {

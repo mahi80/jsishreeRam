@@ -61,6 +61,8 @@ const api = {
     plan: string | null;
     offlineGrace: boolean;
     message: string | null;
+    /** Days left on the free trial, or null when not on one. */
+    trialDaysLeft: number | null;
   } | null> => ipcRenderer.invoke('license:status'),
   activateLicense: (
     key: string,
