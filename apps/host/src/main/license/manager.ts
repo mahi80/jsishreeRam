@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { LICENSE_CONFIG } from './config.ts';
 import { machineFingerprint } from './fingerprint.ts';
 import { ReceiptStore } from './store.ts';
+import { highWaterMark } from './clock.ts';
 import { verifyReceipt } from './receipt.ts';
 import { activateLicense, type ActivateResult } from './activate.ts';
 
@@ -101,10 +102,26 @@ export class LicenseManager {
     }
 
     const wall = Date.now();
-    const effectiveNow = Math.max(wall, stored.hwmMs);
-    const rolledBack = wall < stored.hwmMs - CLOCK_SKEW_MS;
-    // Advance and persist the high-water-mark; it only ever moves forward.
-    if (wall > stored.hwmMs) this.store.save({ receipt: stored.receipt, hwmMs: wall });
+    // The high-water-mark only ever moves FORWARD - that is what stops the
+    // clock being wound back to revive a dead receipt - but it must never be
+    // recorded ABOVE the instant this receipt is already dead. Past that line
+    // the mark proves nothing extra (any value beyond exp+grace refuses the
+    // receipt anyway) while it does outlive the clock error that produced it.
+    //
+    // Without the ceiling, ONE launch under a clock set months ahead wrote that
+    // bogus instant to disk permanently: correcting the clock did not help, and
+    // neither did issuing a brand-new key, because every path that could lower
+    // the mark was a Math.max. The customer was locked out for good with no
+    // in-app remedy. Clamping on READ as well as on write also heals an install
+    // that was already poisoned by a build without this fix.
+    const { effectiveHwmMs, nextHwmMs } = highWaterMark(
+      stored.hwmMs,
+      wall,
+      this.deadOnMs(stored.receipt),
+    );
+    const effectiveNow = Math.max(wall, effectiveHwmMs);
+    const rolledBack = wall < effectiveHwmMs - CLOCK_SKEW_MS;
+    if (nextHwmMs !== stored.hwmMs) this.store.save({ receipt: stored.receipt, hwmMs: nextHwmMs });
     if (rolledBack) this.log('licence: system clock moved backwards - will re-verify online');
 
     const result = verifyReceipt(stored.receipt, LICENSE_CONFIG.publicKeyRawB64, {
@@ -190,12 +207,36 @@ export class LicenseManager {
     }
   }
 
-  /** Persist a receipt while advancing the high-water-mark monotonically. */
+  /**
+   * Persist a receipt while advancing the high-water-mark monotonically - and
+   * never above the point where THIS receipt is already dead.
+   *
+   * The clamp is required here too, not just in refresh(): the Date.now() term
+   * would otherwise re-poison the mark on the very next renewal while a wrong
+   * clock is still set, which is what made the "just mint them a new key"
+   * support remedy fail.
+   */
   private persistReceipt(receipt: string): void {
     const prev = this.store.load();
     const iatMs = (this.iatFrom(receipt) ?? 0) * 1000;
-    const hwmMs = Math.max(prev?.hwmMs ?? 0, Date.now(), iatMs);
+    const hwmMs = Math.min(
+      Math.max(prev?.hwmMs ?? 0, Date.now(), iatMs),
+      this.deadOnMs(receipt),
+    );
     this.store.save({ receipt, hwmMs });
+  }
+
+  /**
+   * One millisecond past the last instant this receipt can be honoured, i.e.
+   * the highest high-water-mark that is still evidence rather than guesswork.
+   */
+  private deadOnMs(receipt: string): number {
+    const exp = this.expFrom(receipt);
+    // MAX_SAFE_INTEGER rather than Infinity on purpose: JSON.stringify(Infinity)
+    // is `null`, and store.load() reads a non-number back as 0 - which would
+    // silently reset the mark and open the rollback hole this guards.
+    if (exp === null) return Number.MAX_SAFE_INTEGER;
+    return exp * 1000 + LICENSE_CONFIG.graceMs + 1;
   }
 
   private licenseIdFrom(receipt: string): string | null {
@@ -207,8 +248,13 @@ export class LicenseManager {
     return typeof v === 'number' ? v : null;
   }
 
+  private expFrom(receipt: string): number | null {
+    const v = this.field(receipt, 'exp');
+    return typeof v === 'number' ? v : null;
+  }
+
   private field(receipt: string, key: 'licenseId'): string | null;
-  private field(receipt: string, key: 'iat'): number | null;
+  private field(receipt: string, key: 'iat' | 'exp'): number | null;
   private field(receipt: string, key: string): string | number | null {
     try {
       const payloadB64 = receipt.slice(0, receipt.indexOf('.'));

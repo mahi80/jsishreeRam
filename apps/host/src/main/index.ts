@@ -225,7 +225,15 @@ function ensureLicensed(): boolean {
   if (!licenseObj || licenseObj.licensed) return true;
   log('blocked: this copy is not activated - enter a licence key to continue');
   pushStatus();
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  // NEVER raise the panel while a session is live. The panel is hidden to the
+  // tray during a call by design, and the screen is very likely being shared -
+  // so a window titled "Interview Copilot" jumping to the foreground, stealing
+  // focus, in front of the interviewer is precisely the outcome the whole
+  // phone-as-display architecture exists to prevent (see createMainWindow).
+  // The refusal is triggerable from the phone, so this was reachable without
+  // the user touching the laptop at all. pushStatus() above has already lit the
+  // gate in the panel for whenever they next look at it.
+  if (!sessionObj?.status.running && mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.show();
     mainWindow.focus();
   }
