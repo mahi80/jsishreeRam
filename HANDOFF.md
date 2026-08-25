@@ -95,6 +95,30 @@ that download was the one-time cause of the first slow test run.
 
   Now 294 tests.
 
+**SHIPPED PUBLICLY (2026-08-25).** v0.1.1 then v0.1.2 are live at
+github.com/mahi80/JaiShreeRam/releases, README rewritten both times, installer verified byte-for-byte
+against the uploaded asset each time.
+
+**v0.1.2 = 10-day free trial, SERVER-ENFORCED.** The obvious build (start date on the machine) is
+bypassed by deleting one file, so it is not enforcement. Instead `POST /trial {fingerprint}` on the
+Worker records the start date server-side, keyed by machine fingerprint, and NEVER rewrites it; every
+later call returns a fresh short receipt still capped at the ORIGINAL trial end. Verified in
+production: two calls either side of a simulated wipe returned the identical startedAt, and a
+forced-expiry local run (TRIAL_DAYS=0.00002, ~1.7s) proved a brand-new client with zero local state
+gets `trial-expired`. Uninstall+reinstall does NOT grant a second trial: the fingerprint comes from
+Windows `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`, which the app only reads — confirmed on
+this machine that the registry path is the one actually used, not the random fallback. Trial receipts
+get ZERO offline grace (`graceMsForPlan`) or 10 days would silently become 24.
+Two holes closed with it: `/activate` now requires a `JSR-XXXX-…` shape (a `trial:` record read as a
+LicenseRecord would have been a permanent unbound licence), and `/list` skips trials but counts them.
+Residual and unfixed: a WINDOWS REINSTALL regenerates MachineGuid = new trial; and if the registry
+read ever fails the app falls back to a random id in appdata that deleting WOULD reset —
+that is the `fingerprint.ts` weakness the audit flagged and the top remaining licensing task.
+
+**BUILD TRAP — cost me a near-miss twice:** `npm run dist` can fail with `spawn UNKNOWN` during
+signtool and still leave npm exiting 0, with a ~590 KB partial exe in `release\`. ALWAYS check the
+installer is ~99 MB and has a `.blockmap` before uploading. Retrying the build clears it.
+
 **NOT yet live-tested on the phone:** the full badge flow (screenshot a LeetCode problem → Opus
 answer → badge `running tests…` → `✓ tests passed`, or `✓ fixed & re-verified`; toggle the desktop
 checkbox OFF → nothing runs). Hard-refresh the phone after the PWA rebuild. That live pass is the
