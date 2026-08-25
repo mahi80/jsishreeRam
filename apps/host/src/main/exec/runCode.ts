@@ -194,8 +194,17 @@ export async function runCode(lang: RunLang, source: string, opts: RunOptions = 
       else killTree();
     });
 
+    // A child that never started is NOT a failing test. Without this flag the
+    // 'error' path resolved exitCode null while ok stayed true, so a blocked
+    // spawn - antivirus, a missing interpreter, a locked file - was reported to
+    // the candidate as a red "tests failed" badge over perfectly good code, and
+    // burned two Opus repair calls trying to fix something that never ran.
+    let spawnFailed = false;
     const exitCode = await new Promise<number | null>((resolve) => {
-      child.on('error', () => resolve(null));
+      child.on('error', () => {
+        spawnFailed = true;
+        resolve(null);
+      });
       child.on('close', (code) => resolve(code));
     });
 
@@ -204,8 +213,8 @@ export async function runCode(lang: RunLang, source: string, opts: RunOptions = 
 
     const aborted = opts.signal?.aborted ?? false;
     return {
-      ok: !aborted,
-      passed: !aborted && verdictFromRun({ exitCode, timedOut, stdout }),
+      ok: !aborted && !spawnFailed,
+      passed: !aborted && !spawnFailed && verdictFromRun({ exitCode, timedOut, stdout }),
       timedOut,
       exitCode,
       stdout: stdout.slice(0, maxOut),

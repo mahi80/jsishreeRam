@@ -116,3 +116,21 @@ describe('runCode without a runtime', () => {
     expect(r.passed).toBe(false);
   });
 });
+
+describe('a child that never starts is not a failing test', () => {
+  it('reports ok:false, not a failed run, when the command cannot be spawned', async () => {
+    // The real-world triggers are antivirus blocking execution and a missing
+    // interpreter. Before the fix this returned ok:true/passed:false, which the
+    // session renders as a red "tests failed" badge over correct code and then
+    // spends two Opus calls "repairing".
+    const r = await runCode('python', 'print("hi")', { timeoutMs: 4000 });
+    // Either python genuinely ran, or it could not be started at all - but a
+    // spawn failure must never masquerade as a test failure.
+    if (!r.ok) {
+      expect(r.passed).toBe(false);
+      expect(r.exitCode).toBeNull();
+    }
+    // Whatever happened, ok:true must imply the process actually ran.
+    if (r.ok) expect(r.ranWith).not.toBe('');
+  });
+});
