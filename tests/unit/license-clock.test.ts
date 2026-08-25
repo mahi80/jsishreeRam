@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { highWaterMark } from '../../apps/host/src/main/license/clock.ts';
+import { graceMsForPlan, highWaterMark } from '../../apps/host/src/main/license/clock.ts';
 
 /**
  * The anti-rollback mark has to hold two opposing properties at once:
@@ -77,5 +77,22 @@ describe('highWaterMark', () => {
     const r = highWaterMark(100 * DAY, 200 * DAY, Number.MAX_SAFE_INTEGER);
     expect(r.nextHwmMs).toBe(200 * DAY);
     expect(Number.isFinite(r.nextHwmMs)).toBe(true);
+  });
+});
+
+describe('graceMsForPlan', () => {
+  const GRACE = 14 * DAY;
+
+  it('gives the free trial NO offline grace', () => {
+    // With the normal 14-day grace, a 10-day trial becomes 24 days for anyone
+    // who simply unplugs the network. The trial gets none.
+    expect(graceMsForPlan('trial', GRACE)).toBe(0);
+  });
+
+  it('keeps full grace for a paying customer', () => {
+    // Grace exists so a flaky connection never cuts off someone who paid.
+    for (const plan of ['standard', 'pro', null]) {
+      expect(graceMsForPlan(plan, GRACE)).toBe(GRACE);
+    }
   });
 });

@@ -45,3 +45,6 @@ Thumbs.db
 
 # wrangler local dev state (local KV, caches) - never commit
 .wrangler/
+
+# wrangler local secrets - NEVER commit
+.dev.vars

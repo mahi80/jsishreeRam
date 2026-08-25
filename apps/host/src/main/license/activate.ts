@@ -80,3 +80,54 @@ export async function activateLicense(
 function err(code: ActivateErrorCode): ActivateErr {
   return { ok: false, code, message: MESSAGES[code] };
 }
+
+export type TrialResult =
+  | { ok: true; receipt: string; endsAt: number }
+  | { ok: false; code: 'trial-expired' | 'offline' | 'server'; message: string };
+
+/**
+ * Ask the Worker for a free-trial receipt for this machine.
+ *
+ * The trial's start date lives on the SERVER, keyed by fingerprint, so this is
+ * safe to call on every launch: the first call starts the clock and every later
+ * one just gets a fresh short receipt that still expires at the original trial
+ * end. Deleting the app's local state does not buy more days.
+ */
+export async function requestTrial(activationUrl: string, fingerprint: string): Promise<TrialResult> {
+  let res: Response;
+  try {
+    res = await fetch(new URL('/trial', activationUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ fingerprint }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    return {
+      ok: false,
+      code: 'offline',
+      message: 'Could not reach the licence server to start your free trial. Check your internet connection.',
+    };
+  }
+
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    /* handled by status below */
+  }
+
+  if (res.ok) {
+    const receipt = (body as { receipt?: unknown })?.receipt;
+    const endsAt = (body as { endsAt?: unknown })?.endsAt;
+    if (typeof receipt === 'string' && receipt.includes('.')) {
+      return { ok: true, receipt, endsAt: typeof endsAt === 'number' ? endsAt : 0 };
+    }
+    return { ok: false, code: 'server', message: 'Unexpected response starting the free trial.' };
+  }
+
+  if ((body as { error?: unknown })?.error === 'trial-expired') {
+    return { ok: false, code: 'trial-expired', message: 'Your free trial has ended.' };
+  }
+  return { ok: false, code: 'server', message: 'The licence server refused to start a trial.' };
+}

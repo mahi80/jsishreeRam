@@ -19,9 +19,11 @@ import { join } from 'node:path';
 import { LICENSE_CONFIG } from './config.ts';
 import { machineFingerprint } from './fingerprint.ts';
 import { ReceiptStore } from './store.ts';
-import { highWaterMark } from './clock.ts';
+import { graceMsForPlan, highWaterMark } from './clock.ts';
 import { verifyReceipt } from './receipt.ts';
-import { activateLicense, type ActivateResult } from './activate.ts';
+import { activateLicense, requestTrial, type ActivateResult } from './activate.ts';
+
+const DAY_MS = 86_400_000;
 
 /** A wall-clock jump backwards larger than this is treated as clock tampering. */
 const CLOCK_SKEW_MS = 60 * 60 * 1000;
@@ -97,7 +99,11 @@ export class LicenseManager {
     }
     const stored = this.store.load();
     if (!stored) {
-      this.setUnlicensed(`Enter your licence key to activate this machine. Need one? Contact ${SUPPORT}.`);
+      // Nothing stored: offer the built-in free trial. The server decides
+      // whether this machine still has one, so a fresh install on a machine
+      // that already used its trial gets nothing.
+      this.setUnlicensed('Starting your free trial...');
+      await this.tryTrial();
       return;
     }
 
@@ -114,10 +120,16 @@ export class LicenseManager {
     // the mark was a Math.max. The customer was locked out for good with no
     // in-app remedy. Clamping on READ as well as on write also heals an install
     // that was already poisoned by a build without this fix.
+    // A TRIAL receipt gets no offline grace. Grace exists so a paying customer
+    // is not cut off by a flaky connection; extending it to the trial would
+    // silently turn 10 free days into 10 + the 14-day grace.
+    const isTrial = this.planFrom(stored.receipt) === 'trial';
+    const graceMs = graceMsForPlan(this.planFrom(stored.receipt), LICENSE_CONFIG.graceMs);
+
     const { effectiveHwmMs, nextHwmMs } = highWaterMark(
       stored.hwmMs,
       wall,
-      this.deadOnMs(stored.receipt),
+      this.deadOnMs(stored.receipt, graceMs),
     );
     const effectiveNow = Math.max(wall, effectiveHwmMs);
     const rolledBack = wall < effectiveHwmMs - CLOCK_SKEW_MS;
@@ -127,10 +139,17 @@ export class LicenseManager {
     const result = verifyReceipt(stored.receipt, LICENSE_CONFIG.publicKeyRawB64, {
       nowMs: effectiveNow,
       machineFp: this.fp,
-      graceMs: LICENSE_CONFIG.graceMs,
+      graceMs,
     });
 
     if (!result.ok) {
+      if (isTrial) {
+        // Ask the server whether this machine still has trial left. It answers
+        // from ITS clock and ITS record of when the trial began, so this is the
+        // only thing that decides - not anything on this machine.
+        await this.tryTrial();
+        return;
+      }
       const why =
         result.reason === 'wrong-machine'
           ? `This licence is registered to a different machine. Contact ${SUPPORT} to move it.`
@@ -145,11 +164,19 @@ export class LicenseManager {
     this.licensedFlag = true;
     this.plan = result.payload.plan ?? null;
     this.offlineGrace = result.stale;
-    this.message = result.stale ? 'Licensed (offline). Will re-verify when back online.' : null;
-    this.log(`licence OK${result.stale ? ' (offline grace)' : ''}`);
+    this.message = isTrial
+      ? this.trialMessage(result.payload.exp, effectiveNow)
+      : result.stale
+        ? 'Licensed (offline). Will re-verify when back online.'
+        : null;
+    this.log(`licence OK${isTrial ? ' (trial)' : ''}${result.stale ? ' (offline grace)' : ''}`);
     // Refresh online if the receipt is stale OR the clock was wound back, so a
-    // revoked licence cannot be kept alive indefinitely by clock games.
-    if (result.stale || rolledBack) void this.tryRenew(stored.receipt);
+    // revoked licence cannot be kept alive indefinitely by clock games. A trial
+    // re-checks against /trial instead, which is where its clock lives.
+    if (result.stale || rolledBack) {
+      if (isTrial) void this.tryTrial();
+      else void this.tryRenew(stored.receipt);
+    }
   }
 
   /**
@@ -167,6 +194,52 @@ export class LicenseManager {
       this.log(`activation failed: ${result.code}`);
     }
     return result;
+  }
+
+  /**
+   * Ask the Worker for a free-trial receipt for this machine.
+   *
+   * The server owns the trial clock: it records when this fingerprint FIRST
+   * asked and never rewrites that, so wiping the app's local state, reinstalling
+   * it, or changing the system clock buys nothing. Every receipt it hands back
+   * expires no later than the original trial end.
+   */
+  private async tryTrial(): Promise<void> {
+    const r = await requestTrial(LICENSE_CONFIG.activationUrl, this.fp);
+    if (!r.ok) {
+      if (r.code === 'trial-expired') {
+        this.setUnlicensed(
+          `Your free trial has ended. Email the Machine ID below to ${SUPPORT} for a licence key.`,
+        );
+      } else {
+        // Offline or a server hiccup. Say so honestly rather than implying the
+        // trial is over - and leave the door open for a key they already have.
+        this.setUnlicensed(`${r.message} Already have a licence key? Enter it below.`);
+      }
+      return;
+    }
+
+    this.persistReceipt(r.receipt);
+    const v = verifyReceipt(r.receipt, LICENSE_CONFIG.publicKeyRawB64, {
+      nowMs: Date.now(),
+      machineFp: this.fp,
+      graceMs: 0,
+    });
+    if (!v.ok) {
+      this.setUnlicensed(`Your free trial could not be verified. Contact ${SUPPORT}.`);
+      return;
+    }
+    this.licensedFlag = true;
+    this.plan = 'trial';
+    this.offlineGrace = false;
+    this.message = this.trialMessage(v.payload.exp, Date.now());
+    this.log('free trial active');
+  }
+
+  /** "Free trial - N days left." Days are rounded up, so day one reads as the full term. */
+  private trialMessage(expSec: number, nowMs: number): string {
+    const left = Math.max(0, Math.ceil((expSec * 1000 - nowMs) / DAY_MS));
+    return `Free trial - ${left} ${left === 1 ? 'day' : 'days'} left. Email ${SUPPORT} to buy a licence.`;
   }
 
   /** Best-effort silent renewal from a stored receipt's embedded licence id. */
@@ -219,9 +292,11 @@ export class LicenseManager {
   private persistReceipt(receipt: string): void {
     const prev = this.store.load();
     const iatMs = (this.iatFrom(receipt) ?? 0) * 1000;
+    // Trial receipts get no grace, so their ceiling is exp itself.
+    const graceMs = graceMsForPlan(this.planFrom(receipt), LICENSE_CONFIG.graceMs);
     const hwmMs = Math.min(
       Math.max(prev?.hwmMs ?? 0, Date.now(), iatMs),
-      this.deadOnMs(receipt),
+      this.deadOnMs(receipt, graceMs),
     );
     this.store.save({ receipt, hwmMs });
   }
@@ -230,13 +305,17 @@ export class LicenseManager {
    * One millisecond past the last instant this receipt can be honoured, i.e.
    * the highest high-water-mark that is still evidence rather than guesswork.
    */
-  private deadOnMs(receipt: string): number {
+  private deadOnMs(receipt: string, graceMs: number): number {
     const exp = this.expFrom(receipt);
     // MAX_SAFE_INTEGER rather than Infinity on purpose: JSON.stringify(Infinity)
     // is `null`, and store.load() reads a non-number back as 0 - which would
     // silently reset the mark and open the rollback hole this guards.
     if (exp === null) return Number.MAX_SAFE_INTEGER;
-    return exp * 1000 + LICENSE_CONFIG.graceMs + 1;
+    return exp * 1000 + graceMs + 1;
+  }
+
+  private planFrom(receipt: string): string | null {
+    return this.field(receipt, 'plan');
   }
 
   private licenseIdFrom(receipt: string): string | null {
@@ -253,7 +332,7 @@ export class LicenseManager {
     return typeof v === 'number' ? v : null;
   }
 
-  private field(receipt: string, key: 'licenseId'): string | null;
+  private field(receipt: string, key: 'licenseId' | 'plan'): string | null;
   private field(receipt: string, key: 'iat' | 'exp'): number | null;
   private field(receipt: string, key: string): string | number | null {
     try {

@@ -33,6 +33,17 @@ export interface HighWaterMark {
  * Clamping the STORED value too (not just the new one) is what heals a machine
  * already poisoned by an older build.
  */
+/**
+ * Offline grace for a receipt, by plan.
+ *
+ * Grace exists so a PAYING customer is not cut off by a flaky connection. The
+ * free trial gets none: with the standard 14-day grace, a 10-day trial would
+ * quietly become 24 days for anyone who simply unplugged the network.
+ */
+export function graceMsForPlan(plan: string | null, defaultGraceMs: number): number {
+  return plan === 'trial' ? 0 : defaultGraceMs;
+}
+
 export function highWaterMark(storedHwmMs: number, wallMs: number, ceilingMs: number): HighWaterMark {
   const effectiveHwmMs = Math.min(storedHwmMs, ceilingMs);
   const nextHwmMs = Math.min(Math.max(effectiveHwmMs, wallMs), ceilingMs);

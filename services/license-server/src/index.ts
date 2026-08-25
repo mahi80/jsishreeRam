@@ -5,6 +5,7 @@
  *
  * Endpoints
  *   POST /activate  { licenseKey, fingerprint }  -> { receipt, plan }
+ *   POST /trial     { fingerprint } -> { receipt, plan:'trial', endsAt }
  *   POST /mint      (admin)  { plan?, note?, expDays? } -> { licenseKey, ... }
  *   POST /revoke    (admin)  { licenseKey } -> { ok }
  *   GET  /list      (admin)  ?cursor= -> { keys, cursor, listComplete }
@@ -28,6 +29,8 @@ export interface Env {
   ADMIN_TOKEN: string;
   /** Days a receipt stays valid before the app re-activates. Default 30. */
   RECEIPT_TTL_DAYS?: string;
+  /** Length of the built-in free trial in days. 0 disables it. Default 10. */
+  TRIAL_DAYS?: string;
 }
 
 interface LicenseRecord {
@@ -49,6 +52,7 @@ export default {
     try {
       if (req.method === 'GET' && url.pathname === '/health') return json({ ok: true });
       if (req.method === 'POST' && url.pathname === '/activate') return activate(req, env);
+      if (req.method === 'POST' && url.pathname === '/trial') return trial(req, env);
       if (req.method === 'POST' && url.pathname === '/mint') return mint(req, env);
       if (req.method === 'POST' && url.pathname === '/revoke') return revoke(req, env);
       if (req.method === 'GET' && url.pathname === '/list') return list(req, env);
@@ -68,6 +72,14 @@ async function activate(req: Request, env: Env): Promise<Response> {
   const licenseKey = str(body['licenseKey']);
   const fingerprint = str(body['fingerprint']);
   if (!licenseKey || !fingerprint) return json({ error: 'invalid' }, 400);
+  // Only real licence keys reach the licence path. Without this, a trial record
+  // (stored under `trial:<fp>`) could be fetched here and read as a
+  // LicenseRecord - its missing fields would make expDays NaN and leave it
+  // unrevoked and unbound, i.e. a permanent licence. Deliberately shape-only,
+  // not alphabet-strict, so hand-made keys like JSR-TEST-LIVE-0001 still work.
+  if (!/^JSR-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(licenseKey)) {
+    return json({ error: 'invalid' }, 404);
+  }
 
   const raw = await env.LICENSES.get(licenseKey);
   if (!raw) return json({ error: 'invalid' }, 404);
@@ -107,6 +119,75 @@ async function activate(req: Request, env: Env): Promise<Response> {
     env,
   );
   return json({ receipt, plan: rec.plan });
+}
+
+// --- free trial ------------------------------------------------------------
+
+/** Machine fingerprints are exactly 32 lowercase hex chars (see fingerprint.ts). */
+const FINGERPRINT_RE = /^[0-9a-f]{32}$/;
+
+/** KV key for a machine's trial record. The prefix keeps it out of /activate. */
+const trialKey = (fp: string): string => `trial:${fp}`;
+
+interface TrialRecord {
+  /** Server time of the machine's FIRST ever trial request. Never rewritten. */
+  startedAt: number;
+}
+
+/**
+ * The built-in free trial, and the reason it cannot simply be reset.
+ *
+ * The start date is remembered HERE, against the machine fingerprint, on the
+ * server's own clock. Deleting the app's local files, reinstalling the app, or
+ * moving the system clock changes nothing: the next request finds the original
+ * record and gets a receipt that still expires at the original trial end.
+ *
+ * Only the FIRST request for a machine writes to KV; every later one is a read
+ * plus a signature. That matters - this endpoint is unauthenticated, and the
+ * free tier has a daily write budget that paying customers' activations also
+ * draw on.
+ *
+ * Residual limits, which no server can close: a genuinely new machine (or a
+ * Windows reinstall, which regenerates the machine GUID) is a new fingerprint
+ * and therefore a new trial.
+ */
+async function trial(req: Request, env: Env): Promise<Response> {
+  const body = await readJson(req);
+  const fingerprint = str(body['fingerprint']).toLowerCase();
+  // Shape-check before touching KV: this route is public, and an arbitrary
+  // string would let anyone create unbounded keys in the namespace.
+  if (!FINGERPRINT_RE.test(fingerprint)) return json({ error: 'invalid' }, 400);
+
+  const days = Number(env.TRIAL_DAYS ?? '10') || 0;
+  if (days <= 0) return json({ error: 'trial-disabled' }, 403);
+
+  const key = trialKey(fingerprint);
+  const raw = await env.LICENSES.get(key);
+  const now = Date.now();
+
+  let startedAt: number;
+  if (raw) {
+    const rec = JSON.parse(raw) as TrialRecord;
+    startedAt = typeof rec.startedAt === 'number' ? rec.startedAt : now;
+  } else {
+    startedAt = now;
+    await env.LICENSES.put(key, JSON.stringify({ startedAt } satisfies TrialRecord));
+  }
+
+  const endsAt = startedAt + days * 86_400_000;
+  if (now >= endsAt) return json({ error: 'trial-expired', startedAt, endsAt }, 403);
+
+  // Cap the receipt at the end of the trial, so it can never outlive it even if
+  // the machine goes offline immediately after asking.
+  const ttlDays = Number(env.RECEIPT_TTL_DAYS ?? '30') || 30;
+  const nowSec = Math.floor(now / 1000);
+  const expSec = Math.min(nowSec + ttlDays * 86_400, Math.floor(endsAt / 1000));
+
+  const receipt = await signReceipt(
+    { v: 1, licenseId: key, fp: fingerprint, plan: 'trial', iat: nowSec, exp: expSec },
+    env,
+  );
+  return json({ receipt, plan: 'trial', startedAt, endsAt });
 }
 
 // --- admin: mint / revoke --------------------------------------------------
@@ -156,7 +237,14 @@ async function list(req: Request, env: Env): Promise<Response> {
 
   const now = Date.now();
   const keys = [];
+  let trials = 0;
   for (const entry of page.keys) {
+    // Trial records share the namespace but are not licences - counting them is
+    // useful, listing them as malformed licences is not.
+    if (entry.name.startsWith('trial:')) {
+      trials++;
+      continue;
+    }
     const raw = await env.LICENSES.get(entry.name);
     if (!raw) continue; // expired or deleted between list and get
     let rec: LicenseRecord;
@@ -195,6 +283,8 @@ async function list(req: Request, env: Env): Promise<Response> {
   return json({
     keys,
     count: keys.length,
+    /** Machines that have started a free trial, on this page. */
+    trials,
     listComplete: complete,
     cursor: complete ? null : ((page as { cursor?: string }).cursor ?? null),
   });
