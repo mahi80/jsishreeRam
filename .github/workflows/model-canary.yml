@@ -18,7 +18,52 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - run: npm run preflight
+
+      # Without keys, preflight fails with "no API key configured" - which reads
+      # exactly like a model having vanished. That is how this tripwire sat red
+      # every week without ever having watched anything: an alarm that is always
+      # ringing is an alarm nobody reads. Separate the two causes, so a
+      # misconfigured canary can never be mistaken for a retired model.
+      - name: Refuse to pretend we are watching
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          missing=""
+          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then missing="$missing ANTHROPIC_API_KEY"; fi
+          if [ -z "${GROQ_API_KEY:-}" ]; then missing="$missing GROQ_API_KEY"; fi
+          if [ -n "$missing" ]; then
+            echo "::error title=Canary is not configured::Missing repo secret(s):$missing - this workflow is NOT checking anything."
+            {
+              echo "### The model canary is NOT running"
+              echo ""
+              echo "Missing repo secrets: \`$missing\`"
+              echo ""
+              echo "Until these are set, a retired model goes unnoticed until it fails in"
+              echo "front of a customer. Set them with:"
+              echo ""
+              echo '```'
+              echo "gh secret set GROQ_API_KEY --repo mahi80/jsishreeRam"
+              echo "gh secret set ANTHROPIC_API_KEY --repo mahi80/jsishreeRam"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "both keys present - the canary is armed"
+
+      - name: Check every model we depend on is still served
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          set +e
+          npm run preflight 2>&1 | tee preflight.txt
+          status=${PIPESTATUS[0]}
+          {
+            echo "### Model canary"
+            echo ""
+            echo '```'
+            cat preflight.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
