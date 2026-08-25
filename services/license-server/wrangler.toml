@@ -16,6 +16,12 @@ compatibility_date = "2025-02-01"   # Ed25519 in Web Crypto is enabled by defaul
 [vars]
 RECEIPT_TTL_DAYS = "30"
 
+# Free-trial length for a machine that has never had one. The trial's START DATE
+# is recorded server-side against the machine fingerprint, so changing this
+# changes how long NEW trials last but never resets one already under way.
+# "0" disables trials entirely.
+TRIAL_DAYS = "10"
+
 # Created by: npx wrangler kv namespace create LICENSES
 [[kv_namespaces]]
 binding = "LICENSES"
