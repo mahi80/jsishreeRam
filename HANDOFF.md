@@ -115,6 +115,20 @@ Residual and unfixed: a WINDOWS REINSTALL regenerates MachineGuid = new trial; a
 read ever fails the app falls back to a random id in appdata that deleting WOULD reset —
 that is the `fingerprint.ts` weakness the audit flagged and the top remaining licensing task.
 
+**BUILD BLOCKED ON THIS MACHINE (2026-08-25) — `npm run dist` cannot finish.**
+Diagnosed properly, not guessed. electron-builder's LAST step is to EXECUTE the freshly-built
+installer (with `__COMPAT_LAYER=RunAsInvoker`) so NSIS can generate the uninstaller. That spawn fails
+with `spawn UNKNOWN`. Ruled out one by one: the icon (fails identically with the OLD icon), makensis
+(runs fine standalone, v3.04), the spawn cwd (exists), stray processes (killed, still fails),
+elevation (manifest is `asInvoker`), Defender (real-time protection is OFF).
+The cause: **THREE antivirus products are installed — Kaspersky AND McAfee AND Defender** (see
+`Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct`). Kaspersky/McAfee block
+execution of a brand-new unsigned exe, which is exactly what that step does. The installer itself IS
+built correctly (235,900 bytes, matching NSIS's own reported total) — it just cannot be run.
+FIX (user action, a security setting — do not change it for them): add an exclusion for
+`C:\dev\interview-copilotelease` in Kaspersky and McAfee, or build on a machine without them.
+Running two third-party AVs alongside each other is itself worth questioning.
+
 **BUILD TRAP — cost me a near-miss twice:** `npm run dist` can fail with `spawn UNKNOWN` during
 signtool and still leave npm exiting 0, with a ~590 KB partial exe in `release\`. ALWAYS check the
 installer is ~99 MB and has a `.blockmap` before uploading. Retrying the build clears it.
