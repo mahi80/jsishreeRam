@@ -151,6 +151,8 @@ button { cursor: pointer; }
 .code-head .verify.ok { color: #4caf7d; }
 .code-head .verify.bad { color: var(--rec); }
 .code-head .verify.busy { color: var(--warn); }
+/* Ran nowhere: honest grey, so "not verified" never looks like "verified". */
+.code-head .verify.muted { color: var(--mut); }
 .code-head .copy {
   margin-left: auto; background: #242424; color: var(--fg);
   border: 1px solid var(--line); border-radius: .4rem; padding: .5rem .8rem;

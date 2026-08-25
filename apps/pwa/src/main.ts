@@ -494,14 +494,24 @@ function handle(msg: ServerMsg): void {
           break;
         }
         case 'skipped':
-          // Nothing runnable, no runtime, or superseded. Say nothing rather
-          // than alarm - but the badge must be REMOVED, not left alone: badge()
-          // overwrites className, which is what dropped the initial 'hidden',
-          // so a prior 'running' would otherwise sit there amber forever
-          // claiming a verification that is never coming back.
-          v.verify.className = 'verify hidden';
-          v.verify.textContent = '';
-          v.verify.removeAttribute('title');
+          // The badge must never be LEFT alone here: badge() overwrites
+          // className, which is what dropped the initial 'hidden', so a prior
+          // 'running' would otherwise sit there amber forever claiming a
+          // verification that is never coming back.
+          //
+          // But hiding it outright was wrong too. "Not verified" and "verified"
+          // looked identical, on the one feature whose whole value is knowing
+          // which you are looking at. So say so plainly, in grey - unless the
+          // turn was simply superseded, where there is nothing to report.
+          if (msg.detail && msg.detail !== 'superseded') {
+            v.verify.className = 'verify muted';
+            v.verify.textContent = 'not verified';
+            v.verify.title = msg.detail;
+          } else {
+            v.verify.className = 'verify hidden';
+            v.verify.textContent = '';
+            v.verify.removeAttribute('title');
+          }
           break;
       }
       break;

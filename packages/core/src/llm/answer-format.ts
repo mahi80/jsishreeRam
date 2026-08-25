@@ -487,3 +487,24 @@ export function verdictFromRun(r: {
   if (r.timedOut || r.exitCode !== 0) return false;
   return new RegExp(PASS_SENTINEL.replace(/\s+/g, '\\s+'), 'i').test(r.stdout);
 }
+
+/**
+ * The package a program died for want of, or null if it failed for some other
+ * reason.
+ *
+ * A program that cannot import something is NOT a program whose tests failed -
+ * it never ran. Reporting that as a red "tests failed" badge blames the code
+ * for a missing dependency on the reader's laptop, and sends the repair loop
+ * off rewriting logic that was never the problem.
+ */
+export function missingModuleFrom(stderr: string): string | null {
+  // Python: ModuleNotFoundError / ImportError
+  const py = /(?:ModuleNotFoundError|ImportError): No module named '([^']+)'/.exec(stderr);
+  if (py?.[1]) return py[1].split('.')[0]!;
+  // Node CJS and ESM phrasings.
+  const cjs = /Cannot find module '([^']+)'/.exec(stderr);
+  if (cjs?.[1]) return cjs[1];
+  const esm = /Cannot find package '([^']+)'/.exec(stderr);
+  if (esm?.[1]) return esm[1];
+  return null;
+}

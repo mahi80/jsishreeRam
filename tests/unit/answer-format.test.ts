@@ -8,6 +8,7 @@ import {
   maxTokensForKind,
   detectRunLang,
   verdictFromRun,
+  missingModuleFrom,
   effortForKind,
   maxTokensFor,
   CHAT_MODELS,
@@ -258,5 +259,30 @@ describe('coding prompt steers to a language this machine can actually run', () 
     expect(buildCodingSystemPrompt(undefined, { python: false })).toMatch(
       /Use the language the problem requires/,
     );
+  });
+});
+
+describe('missingModuleFrom', () => {
+  /**
+   * A program that could not import something never ran. Calling that a failing
+   * test blames the code for a dependency the laptop lacks, and sends the
+   * repair loop rewriting logic that was never the problem.
+   */
+  it('names the package from a Python import failure', () => {
+    expect(missingModuleFrom("ModuleNotFoundError: No module named 'numpy'")).toBe('numpy');
+    expect(missingModuleFrom("ImportError: No module named 'requests'")).toBe('requests');
+    // Submodule failures should name the installable top-level package.
+    expect(missingModuleFrom("ModuleNotFoundError: No module named 'langgraph.graph'")).toBe('langgraph');
+  });
+
+  it('names the package from a Node import failure, CJS and ESM', () => {
+    expect(missingModuleFrom("Error: Cannot find module 'lodash'")).toBe('lodash');
+    expect(missingModuleFrom("Cannot find package 'express' imported from /tmp/x.mjs")).toBe('express');
+  });
+
+  it('returns null for a genuine test failure, so those still count as failures', () => {
+    expect(missingModuleFrom('AssertionError: 8 !== 3')).toBeNull();
+    expect(missingModuleFrom('Traceback: assert add(1,1) == 3')).toBeNull();
+    expect(missingModuleFrom('')).toBeNull();
   });
 });

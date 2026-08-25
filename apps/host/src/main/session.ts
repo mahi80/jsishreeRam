@@ -20,6 +20,7 @@ import {
   extractCodeBlocks,
   parseAnswer,
   detectRunLang,
+  missingModuleFrom,
   PASS_SENTINEL,
   CHAT_MODELS,
   type AnswerPreference,
@@ -963,7 +964,12 @@ export class Session {
       let run = await runCode(block.lang, block.source, { signal: vc.signal });
       if (vc.signal.aborted) return;
       if (!run.ok) {
-        send('skipped', { detail: `no ${block.lang} runtime available on this machine` });
+        send('skipped', {
+          detail:
+            block.lang === 'python'
+              ? 'Not verified - Python is not installed on the laptop. Install it from python.org to have Python answers checked.'
+              : `Not verified - no ${block.lang} runtime on this machine.`,
+        });
         return;
       }
       if (run.passed) {
@@ -976,6 +982,17 @@ export class Session {
         // was never run, with Copy handing it to the interviewer.
         send('corrected', { code: fencedBlock(block) });
         send('passed', { attempt: 0 });
+        return;
+      }
+      // A program that could not import something never ran, so it is not a
+      // failing test. Blaming the code for a dependency the laptop lacks would
+      // also send the repair loop rewriting logic that was never the problem.
+      const missing = missingModuleFrom(run.stderr);
+      if (missing) {
+        this.log(`code verify: not run - missing package "${missing}"`);
+        send('skipped', {
+          detail: `Not verified - this needs the "${missing}" package installed on the laptop.`,
+        });
         return;
       }
       this.log(`code verify: first run failed (${failDetail(run)}) - asking for a fix`);
