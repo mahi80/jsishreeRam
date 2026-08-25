@@ -186,7 +186,26 @@ export function buildSystemPrompt(profile?: string): string {
     .trim();
 }
 
-export function buildCodingSystemPrompt(profile?: string): string {
+/**
+ * Which languages this machine can actually execute, so the prompt can steer
+ * toward one that will really be verified.
+ *
+ * JavaScript is ALWAYS runnable: the host is Electron, so its own binary runs
+ * as Node with no external install. Python is only runnable if the user
+ * happens to have it. Most Windows machines do not - so telling every customer
+ * to "prefer Python" meant the verify step silently skipped for most of them,
+ * on the feature the product advertises.
+ */
+export interface RunnableLangs {
+  python: boolean;
+}
+
+function preferredLanguages(runnable?: RunnableLangs): string {
+  return runnable?.python ? 'Python or JavaScript' : 'JavaScript';
+}
+
+export function buildCodingSystemPrompt(profile?: string, runnable?: RunnableLangs): string {
+  const preferred = preferredLanguages(runnable);
   return [
     `You help someone solve a coding problem during a live technical interview.`,
     `They are reading your output on a phone and must be able to explain the`,
@@ -208,8 +227,8 @@ export function buildCodingSystemPrompt(profile?: string): string {
     `  JavaScript node:assert), run from a main entry point.`,
     `- On success print exactly "ALL TESTS PASSED" and exit 0; on any failed`,
     `  assertion the program must exit non-zero.`,
-    `- Use the language the problem requires; if none is specified, prefer Python`,
-    `  or JavaScript so the solution can be executed and verified.`,
+    `- Use the language the problem requires; if none is specified, prefer`,
+    `  ${preferred} so the solution can be executed and verified.`,
     ``,
     FORMAT_RULES,
     groundingBlock(profile),
@@ -280,15 +299,20 @@ export function buildFactualSystemPrompt(profile?: string): string {
  * screen" - coding by default, or the design prompt for a whiteboard photo.
  * Any unknown kind falls back to the general prompt.
  */
-export function selectPrompt(kind: QuestionKind, withImage: boolean, profile?: string): string {
+export function selectPrompt(
+  kind: QuestionKind,
+  withImage: boolean,
+  profile?: string,
+  runnable?: RunnableLangs,
+): string {
   if (withImage) {
     return kind === 'system_design'
       ? buildSystemDesignSystemPrompt(profile)
-      : buildCodingSystemPrompt(profile);
+      : buildCodingSystemPrompt(profile, runnable);
   }
   switch (kind) {
     case 'coding':
-      return buildCodingSystemPrompt(profile);
+      return buildCodingSystemPrompt(profile, runnable);
     case 'system_design':
       return buildSystemDesignSystemPrompt(profile);
     case 'behavioral':

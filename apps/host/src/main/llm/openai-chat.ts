@@ -8,6 +8,7 @@ import {
   selectPrompt,
   type ChatModelKey,
   type QuestionKind,
+  type RunnableLangs,
   type SectionDelta,
 } from '@ic/core';
 
@@ -38,6 +39,8 @@ export interface OpenAiChatRequest {
   priorAnswer?: string | undefined;
   /** The candidate's own spoken question (voice ask) - frame for ASR intent. */
   voiceAsk?: boolean | undefined;
+  /** Which languages this machine can actually run, so the prompt can steer. */
+  runnable?: RunnableLangs | undefined;
   signal?: AbortSignal;
 }
 
@@ -89,7 +92,7 @@ export async function generateAnswerOpenAiCompat(
     throw new OpenAiChatError(`${model.id} cannot accept images`, 0, false);
   }
 
-  const system = selectPrompt(req.kind ?? 'general', withImage, req.profile);
+  const system = selectPrompt(req.kind ?? 'general', withImage, req.profile, req.runnable);
   const userText = buildUserMessage({
     context: req.context,
     question: req.question,

@@ -228,3 +228,35 @@ describe('grounding', () => {
     expect(buildSystemPrompt()).not.toMatch(/ground your answer in it/i);
   });
 });
+
+describe('coding prompt steers to a language this machine can actually run', () => {
+  /**
+   * JavaScript is always runnable: the host is Electron, so its own binary runs
+   * as Node with no install. Python is not - and most Windows machines do not
+   * have it. Telling every customer to "prefer Python" meant the verify step
+   * silently skipped for most of them, on the feature the product advertises.
+   */
+  it('offers Python only when Python is actually available', () => {
+    const withPy = buildCodingSystemPrompt(undefined, { python: true });
+    expect(withPy).toMatch(/prefer\s+Python or JavaScript/);
+  });
+
+  it('steers to JavaScript alone on a machine without Python', () => {
+    const noPy = buildCodingSystemPrompt(undefined, { python: false });
+    expect(noPy).toMatch(/prefer\s+JavaScript/);
+    expect(noPy).not.toMatch(/prefer\s+Python/);
+  });
+
+  it('defaults to the safe choice when availability is unknown', () => {
+    // No information means assume the worst, so the answer stays verifiable.
+    expect(buildCodingSystemPrompt()).toMatch(/prefer\s+JavaScript/);
+    expect(buildCodingSystemPrompt()).not.toMatch(/prefer\s+Python/);
+  });
+
+  it('still lets the interview dictate the language', () => {
+    // A Python interview must get Python even if we cannot run it here.
+    expect(buildCodingSystemPrompt(undefined, { python: false })).toMatch(
+      /Use the language the problem requires/,
+    );
+  });
+});

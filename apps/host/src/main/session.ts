@@ -33,7 +33,7 @@ import type { Hub } from './net/hub.ts';
 import type { SecretStore } from './secrets/store.ts';
 import { normalizeFrame, thumbnailDataUrl, type CapturedFrame } from './capture/screen.ts';
 import { captureTarget } from './capture/frame.ts';
-import { runCode, type RunResult } from './exec/runCode.ts';
+import { runCode, resolveRuntime, type RunResult } from './exec/runCode.ts';
 
 /**
  * The pipeline, wired end to end.
@@ -147,6 +147,14 @@ export class Session {
 
   /** Run & verify a coding answer's code against its own tests. Default ON. */
   private runCodeChecksOn = true;
+  /**
+   * Which languages this machine can actually execute. JavaScript always can -
+   * the host is Electron, so its own binary runs as Node with no install. Python
+   * only if the user has it, which most Windows machines do not. Probed once,
+   * lazily, and fed into the coding prompt so the model is steered toward a
+   * language whose answer will really be verified rather than silently skipped.
+   */
+  private runnable: { python: boolean } | null = null;
   /** The verification (and repair) of the LAST coding answer, if still running. */
   private verifyInFlight: AbortController | null = null;
 
@@ -290,6 +298,15 @@ export class Session {
   setEnglishOnly(on: boolean): void {
     this.englishOnly = on;
     this.log(`english-only transcription ${on ? 'ON - other languages are dropped' : 'off'}`);
+  }
+
+  /** Probe once and cache; a missing interpreter is not going to appear mid-session. */
+  private async runnableLangs(): Promise<{ python: boolean }> {
+    if (!this.runnable) {
+      this.runnable = { python: (await resolveRuntime('python')) !== null };
+      this.log(`code verification can run: javascript${this.runnable.python ? ' + python' : ' only (no Python on this machine)'}`);
+    }
+    return this.runnable;
   }
 
   setRunCodeChecks(on: boolean): void {
@@ -733,6 +750,9 @@ export class Session {
       this.hub.broadcast({ t: 'answer.delta', answerId, section: section as 'quick', text });
     };
 
+    // Only coding/vision turns need this, and it is cached after the first probe.
+    const runnable = kind === 'coding' || needsVision ? await this.runnableLangs() : undefined;
+
     try {
       // Route by provider. Groq and OpenAI share the OpenAI-compatible client;
       // Anthropic has its own SDK path with the vision + thinking handling.
@@ -751,6 +771,7 @@ export class Session {
                 priorAnswer,
                 voiceAsk,
                 preference: this.answerPreference,
+                runnable,
                 // Fable 5 is unreachable for a zero-retention org; never let
                 // that become "no answer" in the middle of an interview.
                 fallbackModelKey: modelKey === 'claude-accuracy' ? 'claude-primary' : undefined,
@@ -773,6 +794,7 @@ export class Session {
                 kind,
                 priorAnswer,
                 voiceAsk,
+                runnable,
                 signal: ac.signal,
               },
               {
@@ -976,6 +998,7 @@ export class Session {
           profile: this.profile,
           kind: 'coding',
           preference: this.answerPreference,
+          runnable: await this.runnableLangs(),
           repair: {
             previousProgram: block.source,
             output: repairOutput(run).slice(0, 4_000),

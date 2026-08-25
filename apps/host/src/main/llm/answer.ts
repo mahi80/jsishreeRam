@@ -10,6 +10,7 @@ import {
   selectPrompt,
   type AnswerPreference,
   type ChatModelKey,
+  type RunnableLangs,
   type QuestionKind,
   type SectionDelta,
   type Tier,
@@ -60,6 +61,8 @@ export interface AnswerRequest {
   fallbackModelKey?: ChatModelKey | undefined;
   /** The operator's speed/quality choice, which sets reasoning effort. */
   preference?: AnswerPreference | undefined;
+  /** Which languages this machine can actually run, so the prompt can steer. */
+  runnable?: RunnableLangs | undefined;
   signal?: AbortSignal;
 }
 
@@ -115,7 +118,7 @@ export async function generateAnswer(
     maxRetries: 1,
   });
 
-  const system = selectPrompt(req.kind ?? 'general', withImage, req.profile);
+  const system = selectPrompt(req.kind ?? 'general', withImage, req.profile, req.runnable);
 
   const content: Anthropic.ContentBlockParam[] = [];
   if (req.image) {
