@@ -1,0 +1,99 @@
+name: List licences
+
+# Your customer ledger. Run it from the Actions tab (or scripts/list-licences.ps1)
+# and it prints every key you have issued - who it went to, whether it has been
+# activated, and whether it is still live - plus a CSV you can download.
+#
+# Reads the same admin token as Mint/Revoke, so you never handle the secret.
+#
+# Required repo secrets:
+#   LICENSE_WORKER_URL    e.g. https://jaishreeram-license.<you>.workers.dev
+#   LICENSE_ADMIN_TOKEN   the same value you set as the Worker's ADMIN_TOKEN
+
+on:
+  workflow_dispatch:
+    inputs:
+      status:
+        description: 'Only show this status (all, active, unused, expired, revoked)'
+        required: false
+        default: all
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch the ledger
+        env:
+          WORKER_URL: ${{ secrets.LICENSE_WORKER_URL }}
+          ADMIN_TOKEN: ${{ secrets.LICENSE_ADMIN_TOKEN }}
+          # Via env, never interpolated into the script, to avoid injection.
+          STATUS: ${{ inputs.status }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WORKER_URL:-}" ] || [ -z "${ADMIN_TOKEN:-}" ]; then
+            echo "::error::Set the LICENSE_WORKER_URL and LICENSE_ADMIN_TOKEN repo secrets first."
+            exit 1
+          fi
+
+          # KV lists at most 1000 names per call, so follow the cursor until the
+          # server says the listing is complete.
+          echo '[]' > all.json
+          cursor=''
+          for _ in $(seq 1 50); do
+            if [ -n "$cursor" ]; then
+              page=$(curl -fsS -G "$WORKER_URL/list" --data-urlencode "cursor=$cursor" \
+                -H "authorization: Bearer $ADMIN_TOKEN")
+            else
+              page=$(curl -fsS "$WORKER_URL/list" -H "authorization: Bearer $ADMIN_TOKEN")
+            fi
+            echo "$page" | jq '.keys' > page.json
+            jq -s '.[0] + .[1]' all.json page.json > merged.json && mv merged.json all.json
+            if [ "$(echo "$page" | jq -r '.listComplete')" = "true" ]; then break; fi
+            cursor=$(echo "$page" | jq -r '.cursor // empty')
+            if [ -z "$cursor" ]; then break; fi
+          done
+
+          if [ "${STATUS:-all}" != "all" ]; then
+            jq --arg s "$STATUS" '[.[] | select(.status == $s)]' all.json > f.json && mv f.json all.json
+          fi
+
+          total=$(jq 'length' all.json)
+
+          # CSV for your records. Epoch millis are rendered as dates; a blank
+          # cell means "never activated" or "no expiry", not missing data.
+          {
+            echo "licenseKey,note,plan,status,created,activated,expires,boundTo"
+            jq -r '.[] | [
+              .licenseKey,
+              (.note // ""),
+              .plan,
+              .status,
+              (if .createdAt   then (.createdAt/1000   | todate) else "" end),
+              (if .activatedAt then (.activatedAt/1000 | todate) else "" end),
+              (if .expiresAt   then (.expiresAt/1000   | todate) else "" end),
+              (.boundTo // "")
+            ] | @csv' all.json
+          } > licences.csv
+
+          {
+            echo "### Licences ($total shown, filter: ${STATUS:-all})"
+            echo ""
+            echo "| Key | Customer | Plan | Status | Activated | Expires |"
+            echo "|---|---|---|---|---|---|"
+            jq -r '.[] | "| `\(.licenseKey)` | \(.note // "-") | \(.plan) | \(.status) | " +
+              (if .activatedAt then (.activatedAt/1000 | todate) else "-" end) + " | " +
+              (if .expiresAt then (.expiresAt/1000 | todate) else "-" end) + " |"' all.json
+            echo ""
+            echo "Counts by status:"
+            echo ""
+            jq -r 'group_by(.status) | .[] | "- \(.[0].status): \(length)"' all.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the ledger as CSV
+        uses: actions/upload-artifact@v4
+        with:
+          name: licences
+          path: licences.csv
+          # These are live licence keys. Short retention, same as minting.
+          retention-days: 1
+          if-no-files-found: error
