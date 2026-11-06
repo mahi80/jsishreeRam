@@ -177,8 +177,14 @@ export class RelayClient {
   }
 
   private onPeerJoined(peerId: string): void {
-    // A reconnect of the same phone replaces its previous device.
-    this.peers.get(peerId)?.remoteClose();
+    const existing = this.peers.get(peerId);
+    // The relay re-announces every phone when the host reconnects. A phone that
+    // never noticed the outage is still attached, and tearing its device down
+    // would lose the hello (name, caps, role) until the phone happened to
+    // reconnect - which it has no reason to do.
+    if (existing && existing.readyState === WebSocket.OPEN) return;
+    // A genuine reconnect of the same phone replaces its previous device.
+    existing?.remoteClose();
     const peer = new RelayPeer(this, peerId);
     this.peers.set(peerId, peer);
     const sid = this.opts.pairing.admit('relay');

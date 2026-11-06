@@ -26,6 +26,19 @@
     </section>
 
     <section id="live" class="hidden">
+      <!-- Laptop screen: stills on demand, or a 1 fps mirror. Sticky, so it
+           stays visible while the thread scrolls underneath it. -->
+      <div id="screenPanel" class="screen-panel hidden">
+        <div class="screen-head">
+          <span id="screenTitle" class="screen-title">Laptop screen</span>
+          <button id="liveBtn" type="button">Live</button>
+          <button id="refreshBtn" type="button">Refresh</button>
+          <button id="closeScreen" type="button">Close</button>
+        </div>
+        <img id="screenImg" class="screen-img" alt="Laptop screen">
+        <div id="screenNote" class="screen-note hidden"></div>
+      </div>
+
       <!-- One thread: live speech captions, streamed answers, your interjections. -->
       <div id="thread" class="thread">
         <div class="hint muted">Listening… speech appears here as it is transcribed.</div>
@@ -41,9 +54,10 @@
       <button id="sendBtn" type="submit">Send</button>
     </form>
     <div class="actions">
-      <button id="shotBtn" type="button">Laptop screen</button>
+      <button id="shotBtn" type="button">Solve screen</button>
       <button id="askBtn" type="button">Answer that</button>
       <button id="voiceBtn" type="button">Voice ask</button>
+      <button id="listenBtn" type="button">Listen</button>
     </div>
   </footer>
 

@@ -81,6 +81,15 @@ showing a recording indicator for those seconds.
 Limits: 4 phones per room, 512 KB per text frame, one host socket (a restart
 replaces its predecessor).
 
+**Reconnects.** When a host socket is admitted, the Durable Object re-announces
+every phone still attached to the room with `peer joined`, so a host that
+reconnected re-attaches its live phones instead of waiting for them to speak.
+The host treats `peer joined` for a peer that is already open as idempotent — a
+re-announcement must not reset that device. The relay adds no pings of its own:
+staleness, backoff and resume live in the PWA and the host, because a
+hibernatable socket near a flaky phone network is better judged by the two
+endpoints that know whether the app is actually working.
+
 ## Free-tier notes
 
 - Workers free: request-metered; the production traffic here is a few thousand

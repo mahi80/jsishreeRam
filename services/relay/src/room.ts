@@ -144,6 +144,19 @@ export class RoomDurableObject implements DurableObject {
     server.send(
       JSON.stringify({ k: 'relay.state', role: 'host', room: url.searchParams.get('room'), expiresAt: room.expiresAt }),
     );
+    // Re-announce phones that were already in the room. A host that reconnects
+    // after a network blip - or restarts - has no memory of them, and a phone
+    // whose socket never dropped has no reason to reconnect itself. Without
+    // this they would be connected to the relay but invisible to the host.
+    for (const ws of this.phoneSockets()) {
+      const att = attachmentOf(ws);
+      if (att?.role !== 'phone' || ws.readyState !== SOCKET_OPEN) continue;
+      try {
+        server.send(JSON.stringify({ k: 'peer', event: 'joined', peerId: att.peerId }));
+      } catch {
+        /* the host's close handler will retry the whole connection */
+      }
+    }
     return new Response(null, { status: 101, webSocket: client });
   }
 

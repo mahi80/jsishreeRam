@@ -446,7 +446,15 @@ app.whenReady().then(async () => {
   hub = new Hub(pairing, {
     onJoin: (d) => log(`device connected from ${d.address}`),
     onLeave: (d, reason) => log(`device left (${d.name}): ${reason}`),
-    onRosterChange: () => pushStatus(),
+    onRosterChange: (roster) => {
+      // Nobody is watching: stop capturing rather than mirror the screen at
+      // 1 fps (and mix audio) for a phone that left or was kicked.
+      if (roster.length === 0) {
+        sessionObj?.setScreenLive(false);
+        sessionObj?.setMonitor(false);
+      }
+      pushStatus();
+    },
     onMessage: (d, msg) => {
       if (msg.t === 'device.hello') {
         log(`${msg.name} joined [${msg.caps.join(', ')}]`);
@@ -458,6 +466,15 @@ app.whenReady().then(async () => {
         if (!ensureLicensed()) return;
         if (msg.withFrame) void sessionObj?.answerFromScreen();
         else sessionObj?.answerNow(msg.question, msg.voiceAsk);
+      } else if (msg.t === 'view.set') {
+        // The phone's screen viewer and Listen button. Level-triggered, and the
+        // host always answers with view.state so a lost request self-corrects.
+        if (!ensureLicensed()) return;
+        if (typeof msg.screen === 'boolean') sessionObj?.setScreenLive(msg.screen);
+        if (typeof msg.monitor === 'boolean') sessionObj?.setMonitor(msg.monitor);
+      } else if (msg.t === 'screen.snapshot') {
+        if (!ensureLicensed()) return;
+        void sessionObj?.snapshotForPhone();
       } else if (msg.t === 'capture.declined') {
         log(`capture declined by ${d.name}: ${msg.reason}`);
       }

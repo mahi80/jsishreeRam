@@ -2,8 +2,9 @@
 
 ## ⟶ CURRENT STATE (session 7, 2026-11-06) — read this first
 
-**Cloudflare relay added; the tool is no longer LAN-only.** Commit pending in this session; the
-balance of the tree is session 6 (below) and remains green.
+**Cloudflare relay added; the tool is no longer LAN-only.** Committed as `8d67f4a` + `8d24f3d`
+and deployed; session 7's addendum (screen mirror, listening, reconnecting sockets) follows the
+relay notes below. The balance of the tree is session 6 (below) and remains green.
 
 - `services/relay/` — a separate package (NOT an npm workspace; it needs
   `@cloudflare/workers-types`, not Node's). Worker `src/index.ts` (`/healthz`, `POST /sessions`,
@@ -51,6 +52,44 @@ balance of the tree is session 6 (below) and remains green.
   `{k:'relay.close', code, reason}` before every deliberate close (kick, replacement, expiry) and the
   PWA acts on that notice immediately and closes its own socket. Do not remove that frame as
   "redundant with the close code" — it is the only timely signal.
+
+### Session 7 addendum — phone screen mirror, listening, no-breakage sockets
+
+- **Protocol** (`packages/protocol/src/messages.ts`): `view.set` (phone asks for
+  `screen` / `monitor`), `view.state` (host confirms), `screen.snapshot`,
+  `screen.frame` (base64 JPEG, capped at 420,000 chars for the 512 KB relay
+  frame), `monitor.audio` (16 kHz mono Int16 base64, ~6.4 KB per 200 ms).
+- **Host** (`capture/screen.ts`, `session.ts`): `desktopCapturer` → `nativeImage`
+  resize/JPEG at 1 fps while `view.set screen` is on; live frames 960 px/q45,
+  stills 1280 px/q65, retry at 720 px/q35, and a hard skip if still over the
+  base64 cap. `audio/monitor.ts` `MonitorMixer` buffers **per source** and emits
+  one 200 ms chunk only when every live source has a full chunk — the first
+  version concatenated sources sequentially, which played two channels at half
+  speed and was caught by the unit tests. Sources idle >1.5 s are dropped;
+  backlog capped at 5 chunks. `stop()` disables the monitor.
+- **Phone** (`apps/pwa`): sticky screen panel (Live / Refresh / Close) under the
+  recording bar, **Listen** button; Web Audio schedules chunks on a running
+  clock and re-syncs on a missing `n`, underrun, or >1 s backlog. Snapshot and
+  live frames share one panel.
+- **No-breakage sockets** (`apps/pwa/src/main.ts`, `net/relay.ts`,
+  `services/relay/src/room.ts`): 12 s handshake timeout; 40 s stale threshold
+  with host pings every 10 s and a 5 s client watchdog; jittered exponential
+  backoff 0.5→10 s reset on open; `online` / `offline` / `visibilitychange`
+  hooks; unbounded retries once a ticket exists (5 attempts before a ticket);
+  intent re-asserted after reconnect (`device.hello` then `view.set`). Relay:
+  `admitHost` re-announces live phone sockets to a reconnected host, and
+  `onPeerJoined` treats a duplicate `joined` for an already-open peer as
+  idempotent.
+- **Verified**: typecheck clean, **347 tests / 22 files** green. Browser E2E on
+  local `wrangler dev` (headless Chrome + CDP, `--ignore-certificate-errors`):
+  pair → panel → live frames at 1 fps (`naturalWidth > 0`) → Listen active for
+  many chunks with no console errors → Refresh produced a still
+  (`screen.snapshot` → `screen.frame live=false`) → **killed the relay**, phone
+  showed amber `Disconnected — still reconnecting…` + "mirror resumes
+  automatically", **restarted wrangler with the same persist dir**, and the phone
+  re-registered and sent `view.set true true` on its own; frames and consent
+  resumed without a reload. The panel's 1×1 grey test image was the fake host's
+  placeholder JPEG, not a rendering bug.
 
 ## ⟶ Session 6 state (2026-08-24)
 

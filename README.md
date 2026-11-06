@@ -127,11 +127,14 @@ What the relay knows and keeps: only **hashes** of the host token, the 120-secon
 one-use join tokens and the phones' reconnect tickets. It validates frame shape
 and size, then forwards frames **verbatim** — it does not parse the app protocol,
 and it stores no audio, frames or answers. Tokens live in the URL fragment, so
-they never reach the relay's access log. Limits: **4 phones** per room, **512 KB**
+they never reach the relay's access log. Screen frames (JPEG) and the laptop's
+mixed audio (16 kHz PCM) travel through it as the same opaque frames — the relay
+cannot tell them apart from an answer. Limits: **4 phones** per room, **512 KB**
 per frame (a microphone or camera frame is base64'd by the phone), **12 hours**
 per room. A phone that reloads mid-interview resumes with its ticket instead of
 asking for another scan; **Remove** on the laptop revokes the ticket, so the
-phone cannot simply reconnect.
+phone cannot simply reconnect. A host reconnect re-announces the phones already
+attached to the room, so a relay restart does not strand the live streams.
 
 ### 4. Run a session — *Session* tab
 
@@ -193,23 +196,51 @@ bubbles that stream in (big-type quick answer → bullets → code block with a
 
 - **Type to ask your own question…** + **Send** — typed interjections.
 - **Answer that** — answer the interviewer's last utterance without typing.
-- **Laptop screen** — fire the screenshot capture remotely, hands never
-  touching the laptop.
-- **Phone mic** — stream the phone's microphone to the host (16 kHz), for when
-  the phone is the better-placed microphone.
+- **Solve screen** — capture the laptop screen remotely and answer what is on
+  it, hands never touching the laptop.
+- **Voice ask** — dictate a question to the phone.
+- **Listen** — play the laptop's microphone **and** the call's system audio on
+  the phone, for when you are away from the laptop but still in the call.
+
+**Laptop screen** is a pinned panel that opens on the first capture (or from
+**Solve screen**). It shows a snapshot immediately; **Live** turns on a 1 fps
+mirror, **Refresh** takes a fresh still, **Close** stops the mirror. Frames are
+JPEGs sized and quality-tuned on the host to stay under the relay's 512 KB
+frame limit, with automatic downscale-and-retry if a frame is still too large.
+
+**Listening** streams the laptop's mixed microphone + system audio as 16 kHz
+mono PCM in 200 ms chunks. The phone schedules each chunk against the Web Audio
+clock and re-syncs when chunks are missing or playback drifts behind, so a
+brief network hiccup costs a fraction of a second rather than a growing delay.
 
 A recording indicator bar is pinned above everything and cannot be dismissed:
 red **Recording <channels>** with a live timer, grey **Not recording**, amber
-**Disconnected — recording state unknown**. The phone auto-reconnects with
-backoff if the socket drops.
+**Disconnected — recording state unknown**.
+
+The socket is built to survive bad networks rather than to fail visibly:
+
+- a 12 s handshake timeout, so a half-open connection cannot hang forever;
+- host pings every 10 s, and both ends treat 40 s of silence as stale and
+  rebuild the socket;
+- jittered exponential backoff (0.5 s → 10 s), reset on a successful open;
+- `online` / `offline` / `visibilitychange` hooks, so a phone that wakes or
+  regains Wi-Fi reconnects immediately instead of waiting out the backoff;
+- once a reconnect ticket exists, retries never give up — a dead relay or a
+  laptop restart is a pause, not an ended session. On reconnect the phone
+  re-sends `device.hello` and re-asserts its `view.set`, so the live mirror and
+  Listen resume by themselves; it also repeats that request on a slow 25 s beat,
+  because a host restart leaves the phone's socket untouched and would otherwise
+  leave the mirror off with the buttons still lit. The recording bar swaps to
+  amber while the state is genuinely unknown and returns to red only when the
+  host confirms it again.
 
 ### What each device does
 
 | | Laptop | Phone |
 |---|---|---|
-| System audio (the other person) | captured | — |
-| Microphone (you) | captured | streamable via **Phone mic** |
-| Screen | hotkey / **Screenshot now** | trigger remotely via **Laptop screen** |
+| System audio (the other person) | captured | playable via **Listen** |
+| Microphone (you) | captured | playable via **Listen**; streamable via **Phone mic** |
+| Screen | hotkey / **Screenshot now** | snapshot + 1 fps live mirror |
 | Typed questions | — | composer + **Answer that** |
 | Answers displayed | no, deliberately | yes |
 
@@ -223,7 +254,7 @@ tell who spoke. That is why it never answers a question you asked yourself
 npm run build       # PWA + Electron host
 npm start           # build + run
 npm run dev         # dev mode
-npm test            # vitest — 334 tests, fully offline
+npm test            # vitest — 347 tests, fully offline
 npm run typecheck   # tsc --noEmit over the whole workspace
 npm run preflight   # ask each provider what it is actually serving today
 npm run dist        # installer -> release\JaiShreeRam-Setup-<ver>.exe

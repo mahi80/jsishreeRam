@@ -12,7 +12,8 @@
   /* Recording-bar height, grown by the top safe-area inset in standalone PWA
      so the thread never starts underneath it. */
   --rec-h: calc(1.1rem + max(.5rem, env(safe-area-inset-top)));
-  --bar-h: 7.4rem;
+  /* Composer + a 2x2 action grid. */
+  --bar-h: 10.6rem;
   /* Soft-keyboard overlap, set by the visualViewport handler (iOS fallback). */
   --kb: 0px;
 }
@@ -55,6 +56,61 @@ button { cursor: pointer; }
 /* ---- pairing ---- */
 .center { text-align: center; padding: 22vh 1.25rem 0; }
 .center h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
+
+/* ---- laptop screen viewer ---- */
+/* Sticky under the recording bar: the screen must stay readable while you
+   scroll the thread, and closing it must never leave the mirror running. */
+.screen-panel {
+  position: sticky;
+  top: var(--rec-h);
+  z-index: 20;
+  margin: .3rem .8rem 0;
+  background: #0a0a0a;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  overflow: hidden;
+}
+.screen-head {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .3rem .4rem .3rem .6rem;
+  border-bottom: 1px solid var(--line);
+}
+.screen-title {
+  margin-right: auto;
+  font-size: .68rem;
+  font-weight: 600;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--mut);
+}
+.screen-head button {
+  min-height: 36px;
+  padding: 0 .6rem;
+  font: inherit;
+  font-size: .76rem;
+  font-weight: 600;
+  background: #242424;
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+}
+.screen-head button.active { background: var(--rec); border-color: var(--rec); color: #fff; }
+.screen-img {
+  display: block;
+  width: 100%;
+  max-height: 42vh;
+  object-fit: contain;
+  background: #000;
+}
+.screen-img:not([src]) { display: none; }
+.screen-note {
+  padding: .4rem .6rem;
+  border-top: 1px solid var(--line);
+  color: var(--warn);
+  font-size: .8rem;
+}
 
 /* ---- thread (captions + answers + interjections) ---- */
 #live { padding-top: calc(var(--rec-h) + .3rem); }
@@ -200,9 +256,11 @@ footer {
   background: var(--accent); color: #fff; border: 0;
   border-radius: 1.3rem; padding: 0 1.2rem; font: inherit; font-weight: 600; min-height: 44px;
 }
-.actions { display: flex; gap: .5rem; margin-top: .5rem; }
+/* Four actions: two rows of two. Four across a 360px phone shrinks each label
+   to an unreadable sliver, and these are tapped mid-sentence. */
+.actions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-top: .5rem; }
 .actions button {
-  flex: 1; min-width: 0; min-height: 44px;
+  min-width: 0; min-height: 44px;
   padding: .55rem .3rem; font: inherit; font-size: .85rem; font-weight: 600;
   white-space: nowrap;
   background: #242424; color: var(--fg); border: 1px solid var(--line); border-radius: .5rem;

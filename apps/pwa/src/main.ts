@@ -30,7 +30,18 @@ import {
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 let ws: WebSocket | null = null;
+/** Backoff for the NEXT attempt; reset the moment a socket opens. */
 let reconnectDelay = 500;
+let reconnectTimer: number | null = null;
+/** A socket that never opens (dead Wi-Fi, captive portal) must not hang. */
+const CONNECT_TIMEOUT_MS = 12_000;
+/** The host pings every 10 s. Four misses means the socket is dead, not slow. */
+const STALE_AFTER_MS = 40_000;
+let connecting = false;
+/** Refreshed by every inbound frame - the only proof this socket still works. */
+let lastRxAt = 0;
+/** Only the pre-ticket phase is bounded; a paired phone retries indefinitely. */
+let preTicketRetries = 0;
 
 /**
  * Relay transport state. Null on the LAN, where the phone talks to the host
@@ -40,7 +51,6 @@ let reconnectDelay = 500;
  * device instead of asking for another scan.
  */
 let relay: { room: string; token?: string; ticket?: string } | null = null;
-let relayRetries = 0;
 let relayEnded = false;
 
 const TICKET_KEY_PREFIX = 'ic.relay.ticket.';
@@ -206,14 +216,41 @@ function socketUrl(): string {
   return `${scheme}//${location.host}/ws?${q.toString()}`;
 }
 
+/**
+ * Connect, or resume. Safe to call at any time: a live socket is left alone, a
+ * half-open one is closed first, and attempts are serialised so the watchdog,
+ * the `online` event and the backoff timer cannot race into three sockets.
+ */
 async function connect(): Promise<void> {
-  ws = new WebSocket(socketUrl());
+  if (relayEnded || connecting) return;
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  if (!navigator.onLine) {
+    setConnecting('Waiting for network…');
+    return;
+  }
+
+  connecting = true;
+  const sock = new WebSocket(socketUrl());
+  ws = sock;
   let opened = false;
 
-  ws.onopen = async () => {
+  // A handshake that never completes fires neither open nor close for minutes.
+  // Closing it lands in onclose, which schedules the normal retry.
+  const handshake = window.setTimeout(() => {
+    try {
+      sock.close();
+    } catch {
+      /* already gone */
+    }
+  }, CONNECT_TIMEOUT_MS);
+
+  sock.onopen = async () => {
     opened = true;
+    connecting = false;
+    window.clearTimeout(handshake);
     reconnectDelay = 500;
-    relayRetries = 0;
+    preTicketRetries = 0;
+    lastRxAt = Date.now();
     // From here the relay may have spent the join token; only the ticket - which
     // arrives in relay.state - can open the next socket.
     $('pairing').classList.add('hidden');
@@ -230,9 +267,16 @@ async function connect(): Promise<void> {
       caps: await detectCaps(),
       indicatorMounted: true,
     });
+    // The host stops all capture when its roster empties, so a reconnect has to
+    // ask for the screen mirror and the audio monitor again. Without this a
+    // five-second Wi-Fi blip would silently end both for the rest of the
+    // interview, with the buttons still lit on this phone.
+    send({ t: 'view.set', screen: wantScreen, monitor: wantMonitor });
+    lastViewAssert = Date.now();
   };
 
-  ws.onmessage = (ev) => {
+  sock.onmessage = (ev) => {
+    lastRxAt = Date.now();
     let data: string;
     if (relay) {
       if (typeof ev.data !== 'string') return;
@@ -278,7 +322,12 @@ async function connect(): Promise<void> {
     handle(msg);
   };
 
-  ws.onclose = (ev) => {
+  sock.onclose = (ev) => {
+    window.clearTimeout(handshake);
+    connecting = false;
+    // A newer socket already owns the connection (watchdog, online event).
+    if (ws !== sock) return;
+    ws = null;
     // A relay.close notice already ended this session and closed the socket.
     if (relayEnded) return;
 
@@ -291,6 +340,9 @@ async function connect(): Promise<void> {
 
     setRecording(null);
     stopMic();
+    // The last frame stays on screen; label it so nobody reads a frozen laptop
+    // screen as the current one while the socket is down.
+    if (wantScreen) setScreenNote('Connection lost — the mirror resumes automatically.');
     // Close out whatever was streaming. The host does not buffer or replay -
     // it keeps writing into the dead socket - so resuming into the same
     // accumulator after reconnecting would splice the missing middle out of the
@@ -307,19 +359,112 @@ async function connect(): Promise<void> {
         pairingFailed('That pairing code is no longer valid. Generate a new one on the laptop.');
         return;
       }
-      // A refused upgrade keeps failing; stop rather than retry forever.
-      if (relayRetries++ >= 5) {
-        forgetTicket(relay.room);
+      // Before a ticket exists there is nothing to resume, so a bad or expired
+      // QR must stop. Once paired, retrying is UNBOUNDED: a mobile network blip
+      // or a laptop reboot is the normal case, and only the relay can say the
+      // ticket is dead (4003/4008, handled above).
+      if (!relay.ticket && ++preTicketRetries > 5) {
         pairingFailed('Could not reach the session. Generate a new code on the laptop.');
         return;
       }
     }
-    setTimeout(() => void connect(), reconnectDelay);
-    reconnectDelay = Math.min(reconnectDelay * 2, 10_000);
+    scheduleReconnect();
   };
 
-  ws.onerror = () => ws?.close();
+  sock.onerror = () => {
+    try {
+      sock.close();
+    } catch {
+      /* already closing */
+    }
+  };
 }
+
+/** Back off, with jitter, and say so on the recording bar while waiting. */
+function scheduleReconnect(): void {
+  if (relayEnded || reconnectTimer !== null) return;
+  if (!navigator.onLine) {
+    setConnecting('Waiting for network…');
+    return;
+  }
+  const wait = Math.round(reconnectDelay * (0.8 + Math.random() * 0.4));
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = null;
+    void connect();
+  }, wait);
+  reconnectDelay = Math.min(reconnectDelay * 2, 10_000);
+  setConnecting(wait > 4_000 ? 'Disconnected — still reconnecting…' : 'Disconnected — reconnecting…');
+}
+
+/** A network change or a foregrounded page should not wait out the backoff. */
+function reconnectNow(): void {
+  if (relayEnded) return;
+  if (reconnectTimer !== null) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  reconnectDelay = 500;
+  void connect();
+}
+
+window.addEventListener('online', reconnectNow);
+window.addEventListener('offline', () => {
+  if (relayEnded) return;
+  setConnecting('Waiting for network…');
+  try {
+    ws?.close();
+  } catch {
+    /* already closing */
+  }
+});
+
+/**
+ * Android freezes timers in a backgrounded tab, so returning to the page is the
+ * first chance to notice a socket that died there. A live socket that has been
+ * silent for a whole heartbeat window is half-open: close it and let onclose
+ * reconnect.
+ */
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || relayEnded) return;
+  void monitorCtx?.resume();
+  if (!ws || ws.readyState !== WebSocket.OPEN) reconnectNow();
+  else if (Date.now() - lastRxAt > STALE_AFTER_MS) {
+    try {
+      ws.close();
+    } catch {
+      /* already closing */
+    }
+  }
+});
+
+/** The half-open guard: an OPEN socket that has gone silent is not healthy. */
+window.setInterval(() => {
+  if (relayEnded) return;
+  const sock = ws;
+  if (!sock || sock.readyState !== WebSocket.OPEN) return;
+  if (Date.now() - lastRxAt <= STALE_AFTER_MS) return;
+  try {
+    sock.close();
+  } catch {
+    /* already closing */
+  }
+}, 5_000);
+
+/**
+ * A host restart is invisible here: our socket to the relay never dropped, so
+ * nothing reconnects and the host's freshly reset screen/listen state would
+ * stay off while these buttons stay lit. Re-asserting the wanted view on a slow
+ * beat makes that self-correcting; the host's setters are idempotent, so a
+ * repeat costs one tiny frame per 25 s.
+ */
+let lastViewAssert = 0;
+window.setInterval(() => {
+  if (relayEnded || (!wantScreen && !wantMonitor)) return;
+  if (ws?.readyState !== WebSocket.OPEN) return;
+  if (Date.now() - lastViewAssert < 25_000) return;
+  lastViewAssert = Date.now();
+  send({ t: 'view.set', screen: wantScreen, monitor: wantMonitor });
+}, 5_000);
 
 function deviceName(): string {
   const ua = navigator.userAgent;
@@ -334,6 +479,17 @@ function deviceName(): string {
 // -----------------------------------------------------------------------------
 
 let recTimer: number | null = null;
+
+/** The bar while the socket is down but a retry is coming. */
+function setConnecting(text: string): void {
+  if (recTimer) {
+    clearInterval(recTimer);
+    recTimer = null;
+  }
+  $('rec').className = 'rec unknown';
+  $('recText').textContent = text;
+  $('recTime').textContent = '';
+}
 
 function setRecording(
   state: { recording: boolean; channels: string[]; startedAt: number | null } | null,
@@ -362,7 +518,12 @@ function setRecording(
   const label = state.channels
     .map(
       (c) =>
-        ({ system_audio: 'call audio', host_mic: 'laptop mic', device_mic: 'phone mic' })[c] ?? c,
+        ({
+          system_audio: 'call audio',
+          host_mic: 'laptop mic',
+          device_mic: 'phone mic',
+          screen: 'screen',
+        })[c] ?? c,
     )
     .join(' + ');
   text.textContent = `Recording ${label}`;
@@ -701,6 +862,26 @@ function handle(msg: ServerMsg): void {
       break;
     }
 
+    case 'view.state':
+      // The host is the authority on what it is actually sending. Following it
+      // is what stops the Live/Listen buttons from claiming a stream that the
+      // host stopped (three bad captures, no session running, laptop asleep).
+      wantScreen = msg.screen;
+      wantMonitor = msg.monitor;
+      renderViewControls();
+      break;
+
+    case 'screen.frame':
+      showScreenPanel();
+      ($('screenImg') as HTMLImageElement).src = `data:image/jpeg;base64,${msg.data}`;
+      $('screenTitle').textContent = msg.live ? 'Laptop screen · live' : 'Laptop screen · snapshot';
+      setScreenNote(null);
+      break;
+
+    case 'monitor.audio':
+      playMonitor(msg.pcm, msg.n, msg.rate);
+      break;
+
     case 'ping':
       send({ t: 'pong' });
       break;
@@ -713,6 +894,12 @@ function handle(msg: ServerMsg): void {
         $('bar').classList.add('hidden');
         $('pairing').classList.remove('hidden');
         ws?.close();
+      } else if (!$('screenPanel').classList.contains('hidden')) {
+        // Capture failures (locked screen, protected window) belong next to the
+        // screen they concern, not lost on the hidden pairing page.
+        setScreenNote(msg.message);
+      } else {
+        bubble('shot', 'Copilot', msg.message);
       }
       break;
   }
@@ -818,6 +1005,104 @@ function finishVoiceAsk(): void {
 }
 
 // -----------------------------------------------------------------------------
+// laptop screen + laptop audio: what this phone is watching
+// -----------------------------------------------------------------------------
+
+/**
+ * What this phone has ASKED the host for. Kept across reconnects so a dropped
+ * socket resumes the mirror and the monitor instead of silently ending them;
+ * view.state overwrites it whenever the host disagrees.
+ */
+let wantScreen = false;
+let wantMonitor = false;
+
+function showScreenPanel(): void {
+  $('screenPanel').classList.remove('hidden');
+}
+
+function setScreenNote(text: string | null): void {
+  const note = $('screenNote');
+  note.textContent = text ?? '';
+  note.classList.toggle('hidden', !text);
+}
+
+function renderViewControls(): void {
+  const live = $('liveBtn');
+  live.classList.toggle('active', wantScreen);
+  live.textContent = wantScreen ? 'Live on' : 'Live';
+  const listen = $('listenBtn');
+  listen.classList.toggle('active', wantMonitor);
+  listen.textContent = wantMonitor ? 'Listening' : 'Listen';
+}
+
+let monitorCtx: AudioContext | null = null;
+/** When the next chunk is due, on the AudioContext's own clock. */
+let playAt = 0;
+let lastChunkN = -1;
+
+function startListening(): void {
+  if (!monitorCtx) {
+    monitorCtx = new AudioContext();
+    playAt = 0;
+    lastChunkN = -1;
+  }
+  // Autoplay policy: the context may have been created before a suspension, so
+  // resume on every tap. This call has to happen inside the gesture.
+  void monitorCtx.resume();
+}
+
+function stopListening(): void {
+  const ctx = monitorCtx;
+  monitorCtx = null;
+  playAt = 0;
+  lastChunkN = -1;
+  if (ctx) void ctx.close().catch(() => {});
+}
+
+/** Base64 Int16 little-endian -> samples. */
+function b64ToPcm(b64: string): Int16Array {
+  const bin = atob(b64);
+  const out = new Int16Array(bin.length >> 1);
+  for (let i = 0; i < out.length; i++) {
+    const lo = bin.charCodeAt(i * 2);
+    const hi = bin.charCodeAt(i * 2 + 1);
+    out[i] = (hi << 8) | lo;
+  }
+  return out;
+}
+
+/**
+ * Play one 200 ms chunk of the laptop's audio, scheduled back to back rather
+ * than started on arrival - starting each chunk at `currentTime` turns every
+ * network jitter into an audible gap.
+ */
+function playMonitor(pcmB64: string, n: number, rate: number): void {
+  const ctx = monitorCtx;
+  if (!ctx) return; // the user never tapped Listen
+  const pcm = b64ToPcm(pcmB64);
+  if (pcm.length === 0) return;
+
+  const buffer = ctx.createBuffer(1, pcm.length, rate);
+  const ch = buffer.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i]! / 32768;
+
+  const now = ctx.currentTime;
+  // Resync at the first chunk, across a gap (the host restarts its counter when
+  // monitoring is re-enabled), on an underrun, or when a burst has put us more
+  // than a second behind. Otherwise latency grows for the rest of the call.
+  if (lastChunkN < 0 || n !== lastChunkN + 1 || playAt < now + 0.02 || playAt > now + 1) {
+    playAt = now + 0.15;
+  }
+  lastChunkN = n;
+
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  src.connect(ctx.destination);
+  src.start(playAt);
+  playAt += buffer.duration;
+}
+
+// -----------------------------------------------------------------------------
 // composer + actions
 // -----------------------------------------------------------------------------
 
@@ -859,6 +1144,8 @@ if (window.visualViewport) {
 
 $('shotBtn').addEventListener('click', () => {
   if (notConnected()) return;
+  // The host sends the same still to the viewer before it answers, so this also
+  // opens the screen panel: you see exactly what the model is reading.
   send({ t: 'answer.request', withFrame: true });
 });
 
@@ -874,6 +1161,45 @@ $('voiceBtn').addEventListener('click', () => {
     if (notConnected()) return;
     startVoiceAsk();
   }
+});
+
+$('liveBtn').addEventListener('click', () => {
+  wantScreen = !wantScreen;
+  renderViewControls();
+  send({ t: 'view.set', screen: wantScreen });
+  if (wantScreen) {
+    showScreenPanel();
+    setScreenNote('Waiting for the first frame…');
+  } else {
+    setScreenNote(null);
+  }
+});
+
+$('refreshBtn').addEventListener('click', () => {
+  if (notConnected()) return;
+  showScreenPanel();
+  setScreenNote('Capturing…');
+  send({ t: 'screen.snapshot' });
+});
+
+$('closeScreen').addEventListener('click', () => {
+  // Closing has to switch the mirror off too: otherwise the next frame, one
+  // second later, would pop the panel straight back open.
+  wantScreen = false;
+  renderViewControls();
+  send({ t: 'view.set', screen: false });
+  $('screenPanel').classList.add('hidden');
+  ($('screenImg') as HTMLImageElement).removeAttribute('src');
+  setScreenNote(null);
+});
+
+$('listenBtn').addEventListener('click', () => {
+  wantMonitor = !wantMonitor;
+  // Creating/resuming the AudioContext must happen inside this tap gesture.
+  if (wantMonitor) startListening();
+  else stopListening();
+  renderViewControls();
+  send({ t: 'view.set', monitor: wantMonitor });
 });
 
 $('jump').addEventListener('click', scrollToBottom);

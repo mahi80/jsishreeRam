@@ -22,6 +22,32 @@ export function thumbnailDataUrl(jpeg: Buffer, maxEdge = 360, quality = 45): str
 }
 
 /**
+ * Re-encode a captured JPEG for the phone's screen viewer. Returns base64
+ * WITHOUT the `data:` prefix - the phone adds it - so a third of the payload
+ * is not spent on a string that never changes.
+ */
+export function encodeForPhone(
+  jpeg: Buffer,
+  maxEdge: number,
+  quality: number,
+): { data: string; width: number; height: number } | null {
+  let img = nativeImage.createFromBuffer(jpeg);
+  if (img.isEmpty()) return null;
+  const size = img.getSize();
+  const longest = Math.max(size.width, size.height);
+  if (longest > maxEdge) {
+    const r = maxEdge / longest;
+    img = img.resize({
+      width: Math.round(size.width * r),
+      height: Math.round(size.height * r),
+      quality: 'good',
+    });
+  }
+  const final = img.getSize();
+  return { data: img.toJPEG(quality).toString('base64'), width: final.width, height: final.height };
+}
+
+/**
  * Screenshot capture for the screenshot hotkey (default Ctrl+Shift+1).
  *
  * Uses desktopCapturer directly in the main process. It returns a NativeImage

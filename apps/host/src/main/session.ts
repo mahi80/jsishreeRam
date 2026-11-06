@@ -32,8 +32,9 @@ import { generateAnswer, AnswerError } from './llm/answer.ts';
 import { generateAnswerOpenAiCompat, OpenAiChatError } from './llm/openai-chat.ts';
 import type { Hub } from './net/hub.ts';
 import type { SecretStore } from './secrets/store.ts';
-import { normalizeFrame, thumbnailDataUrl, type CapturedFrame } from './capture/screen.ts';
+import { encodeForPhone, normalizeFrame, thumbnailDataUrl, type CapturedFrame } from './capture/screen.ts';
 import { captureTarget } from './capture/frame.ts';
+import { MonitorMixer, MONITOR_RATE } from './audio/monitor.ts';
 import { runCode, resolveRuntime, type RunResult } from './exec/runCode.ts';
 
 /**
@@ -189,6 +190,19 @@ export class Session {
   private readonly captureWindow: () => import('electron').BrowserWindow | null;
   private readonly isLicensed: () => boolean;
 
+  // --- what the phone is watching -------------------------------------------
+
+  /** 1 fps mirror of the laptop screen, independent of the session. */
+  private screenLive = false;
+  private screenTimer: NodeJS.Timeout | null = null;
+  /** Capture is not re-entrant (a window target goes through the renderer). */
+  private screenBusy = false;
+  private screenFailures = 0;
+  /** The laptop's own audio, mixed, streamed to the phone for listening. */
+  private monitorOn = false;
+  private readonly mixer = new MonitorMixer();
+  private monitorSeq = 0;
+
   constructor(opts: SessionOptions) {
     this.hub = opts.hub;
     this.secrets = opts.secrets;
@@ -259,6 +273,9 @@ export class Session {
       for (const c of ch.chunker.flush(Date.now())) void this.onChunk(source, ch, c);
     }
     this.startedAt = null;
+    // No capture, no audio: leaving the phone showing "listening" over silence
+    // would be a lie the operator cannot see from the laptop.
+    this.setMonitor(false);
     this.broadcastConsent();
     this.log('session stopped');
   }
@@ -283,6 +300,132 @@ export class Session {
 
   get captureTarget(): { id: string | null; name: string } {
     return { id: this.captureTargetId, name: this.captureTargetName };
+  }
+
+  // -------------------------------------------------------------------------
+  // what the phone is watching
+  // -------------------------------------------------------------------------
+
+  get viewing(): { screen: boolean; monitor: boolean } {
+    return { screen: this.screenLive, monitor: this.monitorOn };
+  }
+
+  /** Start or stop the 1 fps screen mirror. Independent of recording. */
+  setScreenLive(on: boolean): void {
+    if (on === this.screenLive) return;
+    this.screenLive = on;
+    if (on) {
+      this.screenFailures = 0;
+      void this.screenTick();
+      this.screenTimer = setInterval(() => void this.screenTick(), 1_000);
+      this.log('live screen ON - the phone is receiving a 1 fps mirror');
+    } else {
+      if (this.screenTimer) clearInterval(this.screenTimer);
+      this.screenTimer = null;
+      this.screenBusy = false;
+      this.log('live screen off');
+    }
+    this.broadcastView();
+    // The phone's recording bar names what is being captured, so a screen
+    // stream has to show up there too.
+    this.broadcastConsent();
+  }
+
+  /** Stream the laptop's own audio to the phone. Takes effect on the next frame. */
+  setMonitor(on: boolean): void {
+    if (on === this.monitorOn) return;
+    this.monitorOn = on;
+    this.mixer.reset();
+    this.monitorSeq = 0;
+    this.log(`phone audio monitor ${on ? 'ON - mic and system audio are being streamed' : 'off'}`);
+    this.broadcastView();
+    // Nothing can arrive while no session is capturing; say so on the phone
+    // rather than leaving a "listening" label over silence.
+    if (on && !this.running) this.log('monitor requested with no session running - silence until it starts');
+  }
+
+  private broadcastView(): void {
+    this.hub.broadcast({ t: 'view.state', screen: this.screenLive, monitor: this.monitorOn });
+  }
+
+  private async screenTick(): Promise<void> {
+    if (!this.screenLive || this.screenBusy) return;
+    this.screenBusy = true;
+    try {
+      const frame = await captureTarget({
+        targetId: this.captureTargetId ?? undefined,
+        captureWindow: this.captureWindow(),
+      });
+      if (this.sendScreenFrame(frame, true)) this.screenFailures = 0;
+    } catch (e) {
+      this.screenFailures++;
+      const msg = e instanceof Error ? e.message : String(e);
+      this.log(`live screen capture failed (${this.screenFailures}): ${msg}`);
+      // A locked screen or a closed window fails every tick; three is enough to
+      // tell "transient" from "gone", and continuing would spam the log and the
+      // phone with errors for the rest of the interview.
+      if (this.screenFailures >= 3) {
+        this.setScreenLive(false);
+        this.hub.broadcast({
+          t: 'error',
+          code: 'internal',
+          message: `Live screen stopped: ${msg}`,
+          fatal: false,
+        });
+      }
+    } finally {
+      this.screenBusy = false;
+    }
+  }
+
+  /** One still on demand, without spending an answer. */
+  async snapshotForPhone(): Promise<void> {
+    try {
+      const frame = await captureTarget({
+        targetId: this.captureTargetId ?? undefined,
+        captureWindow: this.captureWindow(),
+      });
+      if (this.sendScreenFrame(frame, false)) {
+        this.log(`sent a screen still (${(frame.data.length / 1024) | 0} KB source)`);
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.log(`screen still failed: ${msg}`);
+      this.hub.broadcast({
+        t: 'error',
+        code: 'internal',
+        message: `Could not capture the screen: ${msg}`,
+        fatal: false,
+      });
+    }
+  }
+
+  /**
+   * Hard ceiling on a screen frame in base64 characters. The relay refuses any
+   * text frame over 512 KB by CLOSING the socket (4009), and a phone that drops
+   * mid-interview to protect us from a big JPEG is the worst possible trade.
+   */
+  private static readonly SCREEN_MAX_B64 = 400_000;
+
+  private sendScreenFrame(frame: CapturedFrame, live: boolean): boolean {
+    const first = live ? { edge: 960, quality: 45 } : { edge: 1280, quality: 65 };
+    let out = encodeForPhone(frame.data, first.edge, first.quality);
+    if (!out || out.data.length > Session.SCREEN_MAX_B64) {
+      out = encodeForPhone(frame.data, 720, 35);
+    }
+    if (!out || out.data.length > Session.SCREEN_MAX_B64) {
+      this.log('screen frame dropped: too large to send safely');
+      return false;
+    }
+    this.hub.broadcast({
+      t: 'screen.frame',
+      data: out.data,
+      w: out.width,
+      h: out.height,
+      at: frame.capturedAt,
+      live,
+    });
+    return true;
   }
 
   setPracticeMode(on: boolean): void {
@@ -370,9 +513,23 @@ export class Session {
   /** Called with 16 kHz mono Int16 frames from a capture source. */
   pushAudio(source: AudioSource, frame: Int16Array): void {
     if (!this.running) return;
+    // The device microphone is the phone's own mic; playing it back into the
+    // speaker it is sitting next to is a feedback loop, not monitoring.
+    if (this.monitorOn && source !== 'device_mic') this.monitorOut(source, frame);
     const ch = this.channels.get(source);
     if (!ch) return;
     for (const u of ch.segmenter.push(frame)) this.onUtterance(source, u);
+  }
+
+  private monitorOut(source: AudioSource, pcm: Int16Array): void {
+    for (const chunk of this.mixer.add(source, pcm)) {
+      this.hub.broadcast({
+        t: 'monitor.audio',
+        rate: MONITOR_RATE,
+        pcm: Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('base64'),
+        n: this.monitorSeq++,
+      });
+    }
   }
 
   /**
@@ -601,6 +758,10 @@ export class Session {
         return;
       }
 
+      // Show the phone the same still the model is about to read. One capture
+      // serves both: the answer bubble's thumbnail is 360 px inline, this is
+      // the readable full-size frame in the viewer.
+      this.sendScreenFrame(frame, false);
       await this.answer('Solve the problem shown on screen.', 'frame', frame, 'coding');
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -1062,7 +1223,9 @@ export class Session {
     this.hub.broadcast({
       t: 'consent.state',
       recording: this.running,
-      channels: [...this.channels.keys()],
+      // The mirror is a capture surface even when nothing is being recorded,
+      // and the phone's bar is the only place it can be declared.
+      channels: [...this.channels.keys(), ...(this.screenLive ? (['screen'] as const) : [])],
       startedAt: this.startedAt,
       disclosed: this.disclosed,
     });

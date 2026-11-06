@@ -106,6 +106,22 @@ export const AudioStop = z.object({ ...envelope, t: z.literal('audio.stop') });
 
 export const Pong = z.object({ ...envelope, t: z.literal('pong') });
 
+/**
+ * Viewer controls for what the PHONE receives: the laptop screen, the laptop's
+ * own audio, or both. Level-triggered on purpose - the host answers with
+ * view.state, so a dropped frame cannot leave the phone's UI claiming a stream
+ * that is not running.
+ */
+export const ViewSet = z.object({
+  ...envelope,
+  t: z.literal('view.set'),
+  screen: z.boolean().optional(),
+  monitor: z.boolean().optional(),
+});
+
+/** One still of the laptop screen, on demand (the viewer's Refresh). */
+export const ScreenSnapshot = z.object({ ...envelope, t: z.literal('screen.snapshot') });
+
 export const ClientMessage = z.discriminatedUnion('t', [
   DeviceHello,
   CaptureResult,
@@ -113,6 +129,8 @@ export const ClientMessage = z.discriminatedUnion('t', [
   AnswerRequest,
   AudioStart,
   AudioStop,
+  ViewSet,
+  ScreenSnapshot,
   Pong,
 ]);
 export type ClientMessage = z.infer<typeof ClientMessage>;
@@ -259,6 +277,50 @@ export const AnswerVerify = z.object({
   detail: z.string().max(512).optional(),
 });
 
+/**
+ * What the host is currently sending to viewers. Broadcast on every change,
+ * including the host's own stops (no devices left, capture failing), so the
+ * phone's buttons never disagree with reality.
+ */
+export const ViewState = z.object({
+  ...envelope,
+  t: z.literal('view.state'),
+  screen: z.boolean(),
+  monitor: z.boolean(),
+});
+
+/**
+ * One JPEG of the laptop screen. `live` distinguishes the 1 fps mirror from a
+ * one-off still. The base64 cap is deliberately below the relay's 512 KB text
+ * frame limit: an oversized frame would make the Durable Object close the
+ * socket (4009), which would look like a random disconnect mid-interview.
+ */
+export const ScreenFrame = z.object({
+  ...envelope,
+  t: z.literal('screen.frame'),
+  data: z.string().min(1).max(420_000),
+  w: z.number().int().positive(),
+  h: z.number().int().positive(),
+  /** Capture time, so the phone can show how stale a still is. */
+  at: z.number().int(),
+  live: z.boolean(),
+});
+
+/**
+ * The laptop's microphone and system audio, mixed and downsampled for
+ * playback. Base64 Int16 mono PCM in 200 ms chunks: JSON+base64 at 5 chunks a
+ * second is the only shape that stays under the relay's per-frame limit and
+ * does not burn the free plan's request budget like raw 20 ms frames would.
+ */
+export const MonitorAudio = z.object({
+  ...envelope,
+  t: z.literal('monitor.audio'),
+  rate: z.literal(16_000),
+  pcm: z.string().max(24_000),
+  /** Monotonic chunk number; a gap means the phone should resync its clock. */
+  n: z.number().int().nonnegative(),
+});
+
 export const CaptureRequest = z.object({
   ...envelope,
   t: z.literal('capture.request'),
@@ -303,6 +365,9 @@ export const ServerMessage = z.discriminatedUnion('t', [
   AnswerDelta,
   AnswerEnd,
   AnswerVerify,
+  ViewState,
+  ScreenFrame,
+  MonitorAudio,
   CaptureRequest,
   HostError,
   Ping,
