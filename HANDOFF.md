@@ -90,6 +90,14 @@ relay notes below. The balance of the tree is session 6 (below) and remains gree
   re-registered and sent `view.set true true` on its own; frames and consent
   resumed without a reload. The panel's 1×1 grey test image was the fake host's
   placeholder JPEG, not a rendering bug.
+- **Redeployed (2026-11-06)** to the same Worker URL with the new PWA assets and
+  the host-reconnect re-announcement. Production check: `/healthz` ok, the
+  served `index.html` references the new JS bundle, `POST /sessions` issues a
+  room. Commit `106510a`.
+- A host restart keeps the phone's socket open, so the phone now re-asserts
+  `view.set` every 25 s (verified in the fake-host log: a repeat with no
+  reconnect). Without it the mirror and Listen would stay dead after a laptop
+  restart with the phone buttons still lit.
 
 ## ⟶ Session 6 state (2026-08-24)
 
