@@ -144,7 +144,10 @@ One or two sentences. This is the first thing read while still talking, so it
 must be sayable out loud verbatim and must stand alone.
 
 §POINTS
-3-6 short bullets. Fragments, not sentences. Each is a beat to speak to.
+3-6 short bullets. Fragments, not sentences. Each is a beat to speak to,
+and every bullet that makes a claim or names a concept must carry a concrete
+example in the same line - a named case, number, or specific instance - rather
+than just restating the point in different words.
 
 §CODE
 Only when code is genuinely called for. A single fenced block with a language tag.
@@ -284,7 +287,8 @@ export function buildFactualSystemPrompt(profile?: string): string {
     ``,
     `Prefer a short correct answer over a comprehensive one. §QUICK should be the`,
     `whole answer in one or two sentences. Add §POINTS only when a genuine`,
-    `comparison or short list helps (at most four). Usually omit §CODE and §DETAIL.`,
+    `comparison or short list helps (at most four), and give every bullet a`,
+    `one-clause concrete example. Usually omit §CODE and §DETAIL.`,
     ``,
     FORMAT_RULES,
     groundingBlock(profile),

@@ -37,6 +37,10 @@ describe('selectPrompt', () => {
     const p = selectPrompt('factual', false);
     expect(p).toMatch(/short correct answer/i);
   });
+  it('every bullet must carry a concrete example', () => {
+    expect(buildSystemPrompt()).toMatch(/concrete\s+example/i);
+    expect(selectPrompt('factual', false)).toMatch(/concrete\s+example/i);
+  });
   it('follow_up and general fall back to the general prompt', () => {
     const general = buildSystemPrompt();
     expect(selectPrompt('general', false)).toBe(general);
