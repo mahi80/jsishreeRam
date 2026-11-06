@@ -1,12 +1,16 @@
-# JaiShreeRam — LAN interview & meeting copilot
+# JaiShreeRam — interview & meeting copilot (LAN or relay)
 
-A LAN-first meeting assistant. A Windows laptop (the **host**) captures its own
-system audio and microphone, transcribes via Groq Whisper, generates answers
-with Claude / OpenAI / Groq, and streams them over the local network to a phone
-acting as a second screen. The desktop app is branded **JaiShreeRam** in the
-installer; the in-app UI calls itself Interview Copilot.
+A LAN-first meeting assistant that can also pair over the internet. A Windows
+laptop (the **host**) captures its own system audio and microphone, transcribes
+via Groq Whisper, generates answers with Claude / OpenAI / Groq, and streams
+them to a phone acting as a second screen. By default this runs over the local
+network; an optional **Cloudflare relay** (free tier) removes the same-Wi-Fi
+requirement. The desktop app is branded **JaiShreeRam** in the installer; the
+in-app UI calls itself Interview Copilot.
 
-**The host holds every API key.** The phone needs no internet — only the host does.
+**The host holds every API key.** On the LAN the phone needs no internet — only
+the host does. With the relay, the phone and the host both need internet, but
+they can be anywhere.
 
 ## Install
 
@@ -88,6 +92,46 @@ fragment so it never appears in any server log. Paired devices are remembered
 across restarts (30 days, revocable per-device with **Remove** or globally with
 **Forget all devices**) — you scan once. If the phone won't connect at all,
 the Wi-Fi likely blocks device-to-device traffic: use a phone hotspot or USB.
+
+#### Pairing off the LAN — the relay
+
+The same QR works across the internet when the host is configured with a relay:
+the host dials **out** over WSS, the phone opens the relay's HTTPS page, and the
+two are joined by a room. There is no inbound port, no firewall rule and **no
+certificate to install** — the relay is already a trusted HTTPS origin, so the
+phone's camera and microphone work immediately. The Pair tab swaps its
+certificate instructions for relay instructions when a code is relay-backed.
+
+Deploying the relay is free (Cloudflare Workers + Durable Objects, SQLite-backed
+so it runs on the Workers Free plan; an idle room hibernates between frames):
+
+```bash
+cd services/relay
+npm install
+npm --prefix ../.. run build:pwa   # the Worker serves the phone app
+npx wrangler deploy                # needs your Cloudflare login, once
+```
+
+Then start the host with that origin:
+
+```powershell
+$env:IC_RELAY_URL = "https://jaishreeram-relay.<your-subdomain>.workers.dev"
+npm start
+```
+
+Without `IC_RELAY_URL` nothing changes: the app is LAN-only. If the relay cannot
+be reached at startup, the host logs it and silently falls back to the LAN, so a
+Cloudflare outage cannot stop a session that never needed the relay.
+
+What the relay knows and keeps: only **hashes** of the host token, the 120-second
+one-use join tokens and the phones' reconnect tickets. It validates frame shape
+and size, then forwards frames **verbatim** — it does not parse the app protocol,
+and it stores no audio, frames or answers. Tokens live in the URL fragment, so
+they never reach the relay's access log. Limits: **4 phones** per room, **512 KB**
+per frame (a microphone or camera frame is base64'd by the phone), **12 hours**
+per room. A phone that reloads mid-interview resumes with its ticket instead of
+asking for another scan; **Remove** on the laptop revokes the ticket, so the
+phone cannot simply reconnect.
 
 ### 4. Run a session — *Session* tab
 
@@ -179,12 +223,15 @@ tell who spoke. That is why it never answers a question you asked yourself
 npm run build       # PWA + Electron host
 npm start           # build + run
 npm run dev         # dev mode
-npm test            # vitest — 179 tests, fully offline
+npm test            # vitest — 334 tests, fully offline
 npm run typecheck   # tsc --noEmit over the whole workspace
 npm run preflight   # ask each provider what it is actually serving today
 npm run dist        # installer -> release\JaiShreeRam-Setup-<ver>.exe
 npm run dist:dir    # unpacked build (fast, no installer)
 ```
+
+The relay is a separate package (it needs Cloudflare's types, not Node's):
+`cd services/relay && npm install && npm run typecheck`.
 
 Prereqs: Node 24+, Windows 11. All milestones (M0–M6) are done: secure-context
 spike, model registry + preflight, TLS + QR pairing, dual-channel audio + ASR,
@@ -243,7 +290,10 @@ edge). Reproduce with `spike/secure-context/` — see its README.
 ## Testing
 
 Everything runs offline with no phone, no second device, and no API spend.
-14 test files, 179 tests.
+21 test files, 334 tests. The relay's room lifecycle (one-use join tokens,
+reconnect tickets, kick revocation, frame validation) is tested as pure logic in
+`tests/unit/relay-core.test.ts`; the Durable Object itself is exercised with
+`wrangler dev` before a deploy, not in CI.
 
 - **`disableNetConnect()`** makes an unmocked request a hard test failure, so
   accidental spend is impossible.

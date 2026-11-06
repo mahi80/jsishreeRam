@@ -98,16 +98,29 @@
           <p class="hint" id="pairMeta"></p>
         </div>
         <div class="card grow">
-          <h2>First time on this phone</h2>
-          <p>The phone needs its camera and microphone, and browsers only allow those on a secure origin. Install the local certificate once:</p>
-          <ol>
-            <li>Open <code id="caUrl">—</code> on the phone</li>
-            <li>Download the certificate</li>
-            <li><b>Settings &rarr; Security &amp; privacy &rarr; More security settings &rarr; Encryption &amp; credentials &rarr; Install a certificate &rarr; CA certificate</b></li>
-            <li>Come back and scan the pairing code</li>
-          </ol>
-          <p class="hint">Android requires a screen lock before it will install a certificate.</p>
-          <p class="hint">If the phone will not connect at all, the Wi-Fi may block device-to-device traffic. Use a phone hotspot, or connect over USB.</p>
+          <div id="lanHelp">
+            <h2>First time on this phone</h2>
+            <p>The phone needs its camera and microphone, and browsers only allow those on a secure origin. Install the local certificate once:</p>
+            <ol>
+              <li>Open <code id="caUrl">—</code> on the phone</li>
+              <li>Download the certificate</li>
+              <li><b>Settings &rarr; Security &amp; privacy &rarr; More security settings &rarr; Encryption &amp; credentials &rarr; Install a certificate &rarr; CA certificate</b></li>
+              <li>Come back and scan the pairing code</li>
+            </ol>
+            <p class="hint">Android requires a screen lock before it will install a certificate.</p>
+            <p class="hint">If the phone will not connect at all, the Wi-Fi may block device-to-device traffic. Use a phone hotspot, or connect over USB.</p>
+          </div>
+          <div id="relayHelp" class="hidden">
+            <h2>Pairing over the relay</h2>
+            <p>This code goes through the hosted relay, so the phone does not need to be on your Wi-Fi and there is no certificate to install — the relay is already HTTPS.</p>
+            <ol>
+              <li>Scan the code with the phone camera</li>
+              <li>Allow the microphone (and camera, if you use screenshots)</li>
+              <li>Keep this laptop online until the interview ends</li>
+            </ol>
+            <p class="hint">The relay only forwards frames between this laptop and the phones you pair. It does not store audio, frames, or answers.</p>
+            <p class="hint">A phone can reload mid-interview without another scan; the device is remembered until you remove it.</p>
+          </div>
         </div>
       </div>
     </section>

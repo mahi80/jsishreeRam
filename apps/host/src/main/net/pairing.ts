@@ -134,6 +134,18 @@ export class PairingStore {
     return { ok: true, sid };
   }
 
+  /**
+   * Create a session for a device admitted by the RELAY rather than by this
+   * process's token store: the relay checked the one-time token and told us the
+   * peer joined. The sid is still local, so Kick/revoke semantics are unchanged.
+   */
+  admit(address: string, now = Date.now()): string {
+    const sid = randomBytes(32).toString('base64url');
+    this.sessions.set(sid, { sid, createdAt: now, lastSeen: now, address });
+    this.flush();
+    return sid;
+  }
+
   validate(sid: string | undefined): DeviceSession | null {
     if (!sid) return null;
     const s = this.sessions.get(sid);

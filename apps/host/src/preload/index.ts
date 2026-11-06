@@ -11,8 +11,14 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 const api = {
   // pairing / status
-  newPairing: (): Promise<{ url: string; dataUrl: string; caUrl: string; expiresInMs: number } | null> =>
-    ipcRenderer.invoke('pair:new'),
+  newPairing: (): Promise<{
+    url: string;
+    dataUrl: string;
+    /** Local certificate URL for a LAN pairing; null when pairing via the relay. */
+    caUrl: string | null;
+    relay: boolean;
+    expiresInMs: number;
+  } | null> => ipcRenderer.invoke('pair:new'),
   onStatus: (cb: (s: unknown) => void) => {
     const h = (_e: unknown, s: unknown) => cb(s);
     ipcRenderer.on('status', h);

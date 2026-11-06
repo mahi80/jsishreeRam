@@ -1,0 +1,26 @@
+# JaiShreeRam relay.
+#
+# Deploy:
+#   cd services/relay && npm install
+#   npm --prefix ../.. run build:pwa     # the Worker serves the phone app
+#   npx wrangler deploy
+#
+# Durable Objects on the Free plan must be SQLite-backed (new_sqlite_classes).
+# Hibernation means an idle room costs no duration between frames.
+
+name = "jaishreeram-relay"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[assets]
+directory = "../../apps/host/out/pwa"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/healthz", "/sessions", "/ws"]
+
+[durable_objects]
+bindings = [{ name = "ROOMS", class_name = "RoomDurableObject" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomDurableObject"]

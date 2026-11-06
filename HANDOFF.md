@@ -1,6 +1,48 @@
 # Handoff — continue here next session
 
-## ⟶ CURRENT STATE (session 6, 2026-08-24) — read this first
+## ⟶ CURRENT STATE (session 7, 2026-11-06) — read this first
+
+**Cloudflare relay added; the tool is no longer LAN-only.** Commit pending in this session; the
+balance of the tree is session 6 (below) and remains green.
+
+- `services/relay/` — a separate package (NOT an npm workspace; it needs
+  `@cloudflare/workers-types`, not Node's). Worker `src/index.ts` (`/healthz`, `POST /sessions`,
+  `/ws`, else Workers Assets serving the built PWA), pure lifecycle `src/core.ts`, and
+  `RoomDurableObject` in `src/room.ts`. One SQLite-backed DO per room, WebSocket **Hibernation API**
+  (`ctx.acceptWebSocket` + serialized attachments), alarm-driven expiry. Deploy with
+  `npm install && npm --prefix ../.. run build:pwa && npx wrangler deploy`.
+- Wire design: the host dials OUT (`wss://<relay>/ws?room&role=host&token`), so no inbound port and
+  no certificate. Phones open the relay's HTTPS page (`/#<PairPayload>`), so the mic/camera are on a
+  trusted origin with **no CA install**. `PairPayload` gained optional `r` (https relay origin) and
+  `room`; older payloads ignore them, so no protocol bump.
+- Trust model: relay stores only SHA-256 hashes (host token, 120 s one-use join token, per-phone
+  reconnect ticket); frames travel as opaque `{k:'d',p,b?,to?}` and are never parsed. Phone → host
+  frames get `to` stripped and `from` STAMPED BY THE RELAY (a phone must not be able to name another
+  peer or speak as one). Limits: 4 phones, 512 KB frame, 12 h room. Kick revokes the ticket.
+- Host integration: `net/relay.ts` (`RelayClient` + `RelayPeer implements PeerSocket`), `Hub.attachPeer`,
+  `PairingStore.admit`, `IC_RELAY_URL` gate in `index.ts`, preload/renderer relay-aware Pair tab.
+  The LAN server still starts; relay is additive and falls back to LAN if `/sessions` fails.
+- PWA relay branch in `apps/pwa/src/main.ts`: connect via join token, swap it for the reconnect
+  ticket the instant `relay.state` arrives, persist room+ticket in **sessionStorage** (the fragment is
+  stripped, so a reload needs the room to resume), wrap/unwrap frames, base64 mic frames. Close codes
+  are surfaced: 4003 kicked, 4008 expired, 4002 replaced, spent-token → "generate a new code".
+- Verified against real `wrangler dev` (workerd): 27 relay protocol checks (one-use token, 403
+  cross-origin, 401 wrong host token, 429 fifth phone, 4009 oversize frame, 4003 kick, ticket resume,
+  binary, spoofed `from`, reload) plus the host's actual `RelayClient` and the PWA in a browser
+  (pair → live view → streamed answer → recording indicator → reload resumes same peer). Relay
+  package typecheck + root typecheck + **334 tests** all green.
+- Three defects found by that testing, all fixed in the DO: a replaced socket's close could race the
+  new `joined` and drop the device (now suppressed when the peer is already back); the host's
+  `RelayPeer.remoteClose` was swallowed after a local `close()` so the hub never dropped the device;
+  and `sendPeerLeft` initially counted the socket that was closing (it is still listed by
+  `getWebSockets()` during `webSocketClose`), which suppressed **every** real departure — kick and a
+  closed tab alike. It now counts only `readyState === OPEN`. Re-verified with 14 targeted checks
+  against `wrangler dev` (new code invalidates the old one, reload produces no false `left`, kick
+  reaches the host, a closed tab does too).
+- **Not deployed.** `wrangler deploy` needs the user's Cloudflare login; the code is deployment-ready
+  and the README has the exact commands. No Cloudflare secrets are stored in the repo.
+
+## ⟶ Session 6 state (2026-08-24)
 
 **Everything is committed and pushed.** Working tree clean; typecheck + 274 tests + full build green.
 
@@ -259,7 +301,7 @@ phone needs no internet.
   breaks node_modules).
 - Remote: `github.com/mahi80/jsishreeRam` (**private**). Commit as
   `mahi80` / `sskuvempu@gmail.com`.
-- 179 tests. `npm test` and `npm run typecheck` both clean. All source is LF.
+- 334 tests. `npm test` and `npm run typecheck` both clean. All source is LF.
 
 ## Run / build
 
@@ -282,9 +324,12 @@ CA (see below).
 - `packages/core/src/` — pure logic: `audio/` (vad, segmenter, chunker), `pipeline/` (turn gate,
   relevance filter, transcript ring), `llm/` (tier policy, answer-format §QUICK/§POINTS/§CODE/§DETAIL,
   vocabulary correction), all unit-tested.
-- `apps/host/src/main/` — Electron main: `net/` (tls, interfaces, server, hub, pairing), `llm/`
-  (asr, answer=Anthropic, openai-chat=OpenAI/Groq), `capture/` (screen, frame, targets),
-  `secrets/store.ts` (DPAPI), `session.ts` (the orchestrator), `index.ts` (windows, tray, hotkey, IPC).
+- `apps/host/src/main/` — Electron main: `net/` (tls, interfaces, server, hub, pairing, **relay** =
+  outbound Cloudflare transport), `llm/` (asr, answer=Anthropic, openai-chat=OpenAI/Groq), `capture/`
+  (screen, frame, targets), `secrets/store.ts` (DPAPI), `session.ts` (the orchestrator),
+  `index.ts` (windows, tray, hotkey, IPC).
+- `services/relay/` — Cloudflare Worker + SQLite Durable Object (separate package, `wrangler dev` /
+  `wrangler deploy`). Serves the PWA too, so the phone pairs over HTTPS with no CA install.
 - `apps/host/src/capture/index.ts` — hidden renderer that owns audio capture (loopback + mic),
   follows the default output device (AirPods).
 - `apps/host/src/renderer/` — the desktop control panel (never shows answers).

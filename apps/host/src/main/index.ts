@@ -7,6 +7,7 @@ import { preflight, type AnswerPreference, type AudioSource, type ProviderId, ty
 import { PROTOCOL_VERSION, type PairPayload } from '@ic/protocol';
 import { Hub } from './net/hub.ts';
 import { PairingStore } from './net/pairing.ts';
+import { RelayClient } from './net/relay.ts';
 import { startServer, type ServerHandle } from './net/server.ts';
 import { interfaceSignature, qrCandidates } from './net/interfaces.ts';
 import { SecretStore, redactSecrets } from './secrets/store.ts';
@@ -87,6 +88,8 @@ let pairing: PairingStore | null = null;
 let sessionObj: Session | null = null;
 let secrets: SecretStore | null = null;
 let licenseObj: LicenseManager | null = null;
+/** Outbound relay transport, when IC_RELAY_URL is configured. */
+let relayObj: RelayClient | null = null;
 let lastSignature = '';
 /** Kept so the server can be re-created verbatim after a network change. */
 let serverOpts: Parameters<typeof startServer>[0] | null = null;
@@ -511,6 +514,20 @@ app.whenReady().then(async () => {
     log(`server failed to start: ${String(e)}`);
   }
 
+  // Relay is optional and additive: without IC_RELAY_URL the app behaves
+  // exactly as before (LAN only). With it, the host dials out so the phone can
+  // be anywhere; the LAN server stays up as a fallback.
+  const relayUrl = process.env['IC_RELAY_URL']?.trim();
+  if (relayUrl && hub && pairing) {
+    relayObj = new RelayClient({ baseUrl: relayUrl, hub, pairing, log });
+    try {
+      await relayObj.start();
+    } catch (e) {
+      log(`relay unavailable, pairing will use the LAN only: ${String(e)}`);
+      relayObj = null;
+    }
+  }
+
   registerHotkey(secrets.preferredHotkey());
 
   // The QR encodes addresses, so it has to be reissued when they change.
@@ -545,34 +562,55 @@ app.whenReady().then(async () => {
 // -----------------------------------------------------------------------------
 
 ipcMain.handle('pair:new', async () => {
-  if (!pairing || !server) return null;
+  if (!pairing) return null;
   const hosts = qrCandidates();
+  const port = server?.port ?? 443;
+  // The relay removes the same-Wi-Fi requirement, so a laptop with no LAN
+  // address can still issue a working QR.
+  const relay = relayObj?.ready ? relayObj : null;
   // With no non-virtual IPv4 (Wi-Fi off, or only Hyper-V/WSL adapters up) this
   // used to build a QR for the literal https://undefined:18443/ and burn a
   // pairing token doing it.
-  if (hosts.length === 0) {
-    log('no reachable LAN address - connect to Wi-Fi before generating a pairing code');
+  if (!relay && (hosts.length === 0 || !server)) {
+    log(
+      hosts.length === 0
+        ? 'no reachable LAN address - connect to Wi-Fi, or set IC_RELAY_URL, before generating a pairing code'
+        : 'local server is not running - set IC_RELAY_URL to pair over the relay',
+    );
     return null;
   }
   // A QR for an address the server never bound to is a dead link; say so rather
   // than let it fail on the phone as ERR_CONNECTION_REFUSED.
-  if (server.addresses.length > 0 && !server.addresses.includes(hosts[0]!)) {
-    log(`WARNING: pairing at ${hosts[0]} but listening on ${server.addresses.join(', ')} - restart if the phone cannot connect`);
+  if (!relay && server!.addresses.length > 0 && !server!.addresses.includes(hosts[0]!)) {
+    log(`WARNING: pairing at ${hosts[0]} but listening on ${server!.addresses.join(', ')} - restart if the phone cannot connect`);
   }
   const token = pairing.issue();
+  if (relay) {
+    // The relay must know the token BEFORE the code is shown; otherwise the
+    // phone would scan a code the relay rejects.
+    if (!relay.registerJoinToken(token)) log('relay not ready - the pairing code will not join through it');
+  }
   const payload: PairPayload = {
     v: PROTOCOL_VERSION,
-    h: hosts,
-    p: server.port,
+    h: hosts.length > 0 ? hosts : ['relay'],
+    p: port,
     t: token,
     n: 'Interview Copilot',
+    ...(relay && relay.roomId ? { r: relay.baseUrl, room: relay.roomId } : {}),
   };
   // The token rides in the FRAGMENT: fragments are never sent to a server, so
   // it cannot land in an access log or a Referer header.
-  const url = `https://${hosts[0]}:${server.port}/#${encodeURIComponent(JSON.stringify(payload))}`;
+  const base = relay ? relay.baseUrl : `https://${hosts[0]}:${port}`;
+  const url = `${base}/#${encodeURIComponent(JSON.stringify(payload))}`;
   const dataUrl = await QRCode.toDataURL(url, { margin: 1, width: 320, errorCorrectionLevel: 'M' });
-  log(`pairing code issued (valid 120s)`);
-  return { url, dataUrl, caUrl: `http://${hosts[0]}:18080/`, expiresInMs: 120_000 };
+  log(`pairing code issued (valid 120s${relay ? ', via relay' : ''})`);
+  return {
+    url,
+    dataUrl,
+    caUrl: relay ? null : `http://${hosts[0]}:18080/`,
+    relay: relay !== null,
+    expiresInMs: 120_000,
+  };
 });
 
 ipcMain.handle('session:start', (_e, channels: AudioSource[], profile?: string) => {
@@ -685,6 +723,7 @@ app.on('before-quit', () => (reallyQuitting = true));
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   sessionObj?.stop();
+  relayObj?.stop();
   hub?.close();
   void server?.close();
   tray?.destroy();

@@ -32,6 +32,61 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 let ws: WebSocket | null = null;
 let reconnectDelay = 500;
 
+/**
+ * Relay transport state. Null on the LAN, where the phone talks to the host
+ * directly; set when the pairing payload carried a relay origin and room. The
+ * join token is one-use, so it is swapped for a reconnect ticket the moment the
+ * relay hands one over - a reload or a dropped Wi-Fi then resumes the same
+ * device instead of asking for another scan.
+ */
+let relay: { room: string; token?: string; ticket?: string } | null = null;
+let relayRetries = 0;
+
+const TICKET_KEY_PREFIX = 'ic.relay.ticket.';
+const ROOM_KEY = 'ic.relay.room';
+
+function rememberTicket(room: string, ticket: string): void {
+  if (!relay) return;
+  relay = { room, ticket };
+  try {
+    sessionStorage.setItem(TICKET_KEY_PREFIX + room, ticket);
+  } catch {
+    /* private mode; the in-memory ticket still covers a dropped socket */
+  }
+}
+
+/**
+ * A reload loses the fragment - readPairPayload strips it so the token is not
+ * left in the address bar - so the room has to be remembered separately for a
+ * resumed session to know where to reconnect.
+ */
+function rememberRoom(room: string): void {
+  try {
+    sessionStorage.setItem(ROOM_KEY, room);
+  } catch {
+    /* private mode; a reload will need a new scan */
+  }
+}
+
+function savedRelay(): { room: string; ticket: string } | null {
+  try {
+    const room = sessionStorage.getItem(ROOM_KEY);
+    const ticket = room ? sessionStorage.getItem(TICKET_KEY_PREFIX + room) : null;
+    return room && ticket ? { room, ticket } : null;
+  } catch {
+    return null;
+  }
+}
+
+function forgetTicket(room: string): void {
+  try {
+    sessionStorage.removeItem(TICKET_KEY_PREFIX + room);
+    if (sessionStorage.getItem(ROOM_KEY) === room) sessionStorage.removeItem(ROOM_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
 // -----------------------------------------------------------------------------
 // pairing
 // -----------------------------------------------------------------------------
@@ -87,14 +142,57 @@ async function detectCaps(): Promise<Cap[]> {
 let seq = 0;
 function send(msg: Record<string, unknown>): void {
   if (ws?.readyState !== WebSocket.OPEN) return;
-  ws.send(JSON.stringify({ v: PROTOCOL_VERSION, seq: seq++, ts: Date.now(), ...msg }));
+  const raw = JSON.stringify({ v: PROTOCOL_VERSION, seq: seq++, ts: Date.now(), ...msg });
+  // The relay never reads the app protocol: it carries the frame verbatim in a
+  // `{k:'d', p}` envelope and forwards it to the host.
+  ws.send(relay ? JSON.stringify({ k: 'd', p: raw }) : raw);
+}
+
+function sendBinary(buf: ArrayBuffer): void {
+  if (ws?.readyState !== WebSocket.OPEN) return;
+  if (!relay) {
+    ws.send(buf);
+    return;
+  }
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  ws.send(JSON.stringify({ k: 'd', p: btoa(bin), b: true }));
+}
+
+/** Relay refusal: put the pairing screen back with an explanation. */
+function pairingFailed(message: string): void {
+  setRecording(null);
+  $('live').classList.add('hidden');
+  $('bar').classList.add('hidden');
+  $('pairing').classList.remove('hidden');
+  $('pairMsg').textContent = message;
+  $('retry').classList.remove('hidden');
+}
+
+function socketUrl(): string {
+  if (!relay) return `wss://${location.host}/?v=${PROTOCOL_VERSION}`;
+  const q = new URLSearchParams({ room: relay.room, role: 'phone', v: String(PROTOCOL_VERSION) });
+  if (relay.ticket) q.set('ticket', relay.ticket);
+  else if (relay.token) q.set('token', relay.token);
+  // Production is always https (the relay is the secure origin); plain ws keeps
+  // `wrangler dev` testable on localhost.
+  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${scheme}//${location.host}/ws?${q.toString()}`;
 }
 
 async function connect(): Promise<void> {
-  ws = new WebSocket(`wss://${location.host}/?v=${PROTOCOL_VERSION}`);
+  ws = new WebSocket(socketUrl());
+  let opened = false;
 
   ws.onopen = async () => {
+    opened = true;
     reconnectDelay = 500;
+    relayRetries = 0;
+    // From here the relay may have spent the join token; only the ticket - which
+    // arrives in relay.state - can open the next socket.
     $('pairing').classList.add('hidden');
     $('live').classList.remove('hidden');
     $('bar').classList.remove('hidden');
@@ -112,16 +210,39 @@ async function connect(): Promise<void> {
   };
 
   ws.onmessage = (ev) => {
+    let data: string;
+    if (relay) {
+      if (typeof ev.data !== 'string') return;
+      let frame: Record<string, unknown>;
+      try {
+        frame = JSON.parse(ev.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (frame['k'] === 'relay.state') {
+        if (typeof frame['ticket'] === 'string' && relay) {
+          rememberTicket(relay.room, frame['ticket']);
+        }
+        return;
+      }
+      // Host -> phone traffic is text only; the relay keeps the binary flag for
+      // the phone's microphone frames on the way up.
+      if (frame['k'] !== 'd' || typeof frame['p'] !== 'string' || frame['b'] === true) return;
+      data = frame['p'];
+    } else {
+      data = ev.data as string;
+    }
+
     let msg: ServerMsg;
     try {
-      msg = ServerMessage.parse(JSON.parse(ev.data as string));
+      msg = ServerMessage.parse(JSON.parse(data));
     } catch {
       return; // never render unvalidated input
     }
     handle(msg);
   };
 
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
     setRecording(null);
     stopMic();
     // Close out whatever was streaming. The host does not buffer or replay -
@@ -130,6 +251,38 @@ async function connect(): Promise<void> {
     // text with no marker at all, and an answer that FINISHED during the outage
     // would leave its bubble pulsing "Thinking…" for the rest of the session.
     retireCurrent('Connection dropped — this answer is incomplete.');
+
+    if (ev.code === 4002) {
+      // Another tab claimed this phone. Reconnecting would fight it.
+      pairingFailed('This phone was opened in another tab. Close one of them.');
+      return;
+    }
+    if (relay) {
+      if (ev.code === 4003) {
+        forgetTicket(relay.room);
+        pairingFailed('This phone was removed from the session on the laptop.');
+        return;
+      }
+      if (ev.code === 4008) {
+        forgetTicket(relay.room);
+        pairingFailed('The relay session expired. Generate a new code on the laptop.');
+        return;
+      }
+      // A socket that OPENED spent the one-use join token, so only the ticket
+      // can bring this phone back. A socket that never opened has not spent it -
+      // let the retry loop try the same code again (transient Wi-Fi failure at
+      // scan time otherwise burns the QR for nothing).
+      if (!relay.ticket && opened) {
+        pairingFailed('That pairing code is no longer valid. Generate a new one on the laptop.');
+        return;
+      }
+      // A refused upgrade keeps failing; stop rather than retry forever.
+      if (relayRetries++ >= 5) {
+        forgetTicket(relay.room);
+        pairingFailed('Could not reach the session. Generate a new code on the laptop.');
+        return;
+      }
+    }
     setTimeout(() => void connect(), reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 10_000);
   };
@@ -590,9 +743,7 @@ async function startMic(): Promise<void> {
 
   const src = micCtx.createMediaStreamSource(micStream);
   micNode = new AudioWorkletNode(micCtx, 'tap', { numberOfInputs: 1, numberOfOutputs: 0 });
-  micNode.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
-    if (ws?.readyState === WebSocket.OPEN) ws.send(ev.data);
-  };
+  micNode.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => sendBinary(ev.data);
   src.connect(micNode);
 }
 
@@ -706,6 +857,31 @@ function escapeHtml(s: string): string {
 
 void (async () => {
   const payload = readPairPayload();
+  if (payload?.r && payload.room) {
+    // Pairing through the relay: there is no /pair exchange and no cookie. The
+    // relay is the HTTPS origin, so camera and microphone already work. A
+    // remembered ticket wins because it outlives the one-use join token.
+    let ticket: string | null = null;
+    try {
+      ticket = sessionStorage.getItem(TICKET_KEY_PREFIX + payload.room);
+    } catch {
+      /* private mode; the join token still works for this load */
+    }
+    rememberRoom(payload.room);
+    relay = ticket
+      ? { room: payload.room, ticket }
+      : { room: payload.room, token: payload.t };
+    await connect();
+    return;
+  }
+  if (!payload) {
+    const resumed = savedRelay();
+    if (resumed) {
+      relay = resumed;
+      await connect();
+      return;
+    }
+  }
   if (payload && !(await pair(payload))) return;
   await connect();
 })();

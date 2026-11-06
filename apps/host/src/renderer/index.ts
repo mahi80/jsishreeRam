@@ -131,7 +131,11 @@ $('newPair').addEventListener('click', async () => {
   const r = await window.ic.newPairing();
   if (!r) return;
   $('qrWrap').innerHTML = `<img src="${r.dataUrl}" alt="Pairing QR code" width="320" height="320">`;
-  $('caUrl').textContent = r.caUrl;
+  // Relay pairings are already HTTPS, so the certificate card is wrong there -
+  // showing a dead "—" link is how a user concludes pairing is broken.
+  $('lanHelp').classList.toggle('hidden', r.relay);
+  $('relayHelp').classList.toggle('hidden', !r.relay);
+  if (r.caUrl) $('caUrl').textContent = r.caUrl;
   let left = Math.round(r.expiresInMs / 1000);
   const meta = $('pairMeta');
   const tick = () => {

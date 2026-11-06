@@ -340,6 +340,14 @@ export const PairPayload = z.object({
   t: z.string().min(16),
   /** Host display name, shown on the phone before it commits. */
   n: z.string().max(32),
+  /**
+   * Relay origin (https only) when the host is reachable through the relay.
+   * Optional and additive: a phone that does not know the field ignores it and
+   * uses the LAN candidates in `h`, so no protocol bump is needed.
+   */
+  r: z.string().max(200).regex(/^https:\/\//, 'relay must be https').optional(),
+  /** Relay room id. Only meaningful together with `r`. */
+  room: z.string().min(16).max(64).optional(),
 });
 export type PairPayload = z.infer<typeof PairPayload>;
 

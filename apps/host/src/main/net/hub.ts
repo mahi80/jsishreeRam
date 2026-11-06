@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { WebSocketServer, WebSocket, type RawData } from 'ws';
+import { WebSocketServer, WebSocket } from 'ws';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import {
@@ -25,7 +25,7 @@ import type { PairingStore } from './pairing.ts';
 export interface Device {
   id: string;
   sid: string;
-  ws: WebSocket;
+  ws: PeerSocket;
   name: string;
   platform: RosterEntry['platform'];
   caps: Cap[];
@@ -39,6 +39,20 @@ export interface Device {
   awaitingBinary: { id: string; kind: 'frame' | 'audio'; mime: string } | null;
   /** True between audio.start and audio.stop: raw binary is PCM. */
   streamingAudio: boolean;
+}
+
+/**
+ * The transport the hub needs from a device. A local WebSocket is wrapped into
+ * this; a phone that arrives through the relay is a RelayPeer. Keeping the hub
+ * transport-agnostic is what lets one protocol serve both paths.
+ */
+export interface PeerSocket {
+  readonly readyState: number;
+  send(data: string | Buffer): void;
+  close(): void;
+  onMessage(cb: (data: string | Buffer, isBinary: boolean) => void): void;
+  onClose(cb: () => void): void;
+  onError(cb: () => void): void;
 }
 
 export interface HubEvents {
@@ -116,6 +130,18 @@ export class Hub {
   }
 
   private accept(ws: WebSocket, sid: string, address: string): void {
+    this.register(wrapWs(ws), sid, address);
+  }
+
+  /**
+   * Register a transport that did not arrive as a local socket - the relay's
+   * outbound connection. Same device lifecycle, same events, same roster.
+   */
+  attachPeer(peer: PeerSocket, sid: string, address: string): string {
+    return this.register(peer, sid, address).id;
+  }
+
+  private register(ws: PeerSocket, sid: string, address: string): Device {
     const device: Device = {
       id: randomUUID(),
       sid,
@@ -134,22 +160,23 @@ export class Hub {
     };
     this.devices.set(device.id, device);
 
-    ws.on('message', (data: RawData, isBinary: boolean) => this.onData(device, data, isBinary));
-    ws.on('close', () => this.drop(device, 'closed'));
-    ws.on('error', () => this.drop(device, 'error'));
+    ws.onMessage((data, isBinary) => this.onData(device, data, isBinary));
+    ws.onClose(() => this.drop(device, 'closed'));
+    ws.onError(() => this.drop(device, 'error'));
 
     this.events.onJoin?.(device);
     this.events.onRosterChange?.(this.roster);
+    return device;
   }
 
-  private onData(d: Device, data: RawData, isBinary: boolean): void {
+  private onData(d: Device, data: string | Buffer, isBinary: boolean): void {
     d.lastSeen = Date.now();
 
     if (isBinary) {
       // Bytes ride in their own frame right after the JSON header. Base64 in
       // JSON would inflate a 200KB JPEG by a third and force the whole thing
       // through the string parser.
-      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
 
       // A pending capture header always wins - it named these exact bytes.
       const meta = d.awaitingBinary;
@@ -274,6 +301,28 @@ export class Hub {
     for (const d of this.deviceList) this.drop(d, 'shutdown');
     this.wss.close();
   }
+}
+
+/** Adapt the local `ws` socket to the transport the hub consumes. */
+function wrapWs(ws: WebSocket): PeerSocket {
+  return {
+    get readyState() {
+      return ws.readyState;
+    },
+    send: (data) => ws.send(data),
+    close: () => ws.close(),
+    onMessage: (cb) =>
+      ws.on('message', (data: unknown, isBinary: boolean) => {
+        const buf = Buffer.isBuffer(data)
+          ? data
+          : Array.isArray(data)
+            ? Buffer.concat(data as Buffer[])
+            : Buffer.from(data as ArrayBuffer);
+        cb(buf, isBinary);
+      }),
+    onClose: (cb) => ws.on('close', () => cb()),
+    onError: (cb) => ws.on('error', () => cb()),
+  };
 }
 
 function parseCookie(header: string): Record<string, string> {
