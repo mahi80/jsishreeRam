@@ -41,6 +41,7 @@ let reconnectDelay = 500;
  */
 let relay: { room: string; token?: string; ticket?: string } | null = null;
 let relayRetries = 0;
+let relayEnded = false;
 
 const TICKET_KEY_PREFIX = 'ic.relay.ticket.';
 const ROOM_KEY = 'ic.relay.room';
@@ -172,6 +173,28 @@ function pairingFailed(message: string): void {
   $('retry').classList.remove('hidden');
 }
 
+/** The relay ended this socket on purpose; say why on the pairing screen. */
+function endRelaySession(code: number): void {
+  setRecording(null);
+  stopMic();
+  retireCurrent('Connection dropped — this answer is incomplete.');
+  if (code === 4002) {
+    pairingFailed('This phone was opened in another tab. Close one of them.');
+    return;
+  }
+  if (relay && code === 4003) {
+    forgetTicket(relay.room);
+    pairingFailed('This phone was removed from the session on the laptop.');
+    return;
+  }
+  if (relay && code === 4008) {
+    forgetTicket(relay.room);
+    pairingFailed('The relay session expired. Generate a new code on the laptop.');
+    return;
+  }
+  pairingFailed('The session ended. Generate a new code on the laptop.');
+}
+
 function socketUrl(): string {
   if (!relay) return `wss://${location.host}/?v=${PROTOCOL_VERSION}`;
   const q = new URLSearchParams({ room: relay.room, role: 'phone', v: String(PROTOCOL_VERSION) });
@@ -225,6 +248,19 @@ async function connect(): Promise<void> {
         }
         return;
       }
+      if (frame['k'] === 'relay.close') {
+        // The relay's own close frame can take seconds to arrive - the Durable
+        // Object closes the TCP side when it hibernates - so act on this notice
+        // now rather than leaving a red recording bar up in the meantime.
+        relayEnded = true;
+        endRelaySession(typeof frame['code'] === 'number' ? frame['code'] : 0);
+        try {
+          ws?.close();
+        } catch {
+          /* already closing */
+        }
+        return;
+      }
       // Host -> phone traffic is text only; the relay keeps the binary flag for
       // the phone's microphone frames on the way up.
       if (frame['k'] !== 'd' || typeof frame['p'] !== 'string' || frame['b'] === true) return;
@@ -243,6 +279,16 @@ async function connect(): Promise<void> {
   };
 
   ws.onclose = (ev) => {
+    // A relay.close notice already ended this session and closed the socket.
+    if (relayEnded) return;
+
+    if (ev.code === 4002 || (relay !== null && (ev.code === 4003 || ev.code === 4008))) {
+      // 4002: another tab claimed this phone, and reconnecting would fight it.
+      relayEnded = true;
+      endRelaySession(ev.code);
+      return;
+    }
+
     setRecording(null);
     stopMic();
     // Close out whatever was streaming. The host does not buffer or replay -
@@ -252,22 +298,7 @@ async function connect(): Promise<void> {
     // would leave its bubble pulsing "Thinking…" for the rest of the session.
     retireCurrent('Connection dropped — this answer is incomplete.');
 
-    if (ev.code === 4002) {
-      // Another tab claimed this phone. Reconnecting would fight it.
-      pairingFailed('This phone was opened in another tab. Close one of them.');
-      return;
-    }
     if (relay) {
-      if (ev.code === 4003) {
-        forgetTicket(relay.room);
-        pairingFailed('This phone was removed from the session on the laptop.');
-        return;
-      }
-      if (ev.code === 4008) {
-        forgetTicket(relay.room);
-        pairingFailed('The relay session expired. Generate a new code on the laptop.');
-        return;
-      }
       // A socket that OPENED spent the one-use join token, so only the ticket
       // can bring this phone back. A socket that never opened has not spent it -
       // let the retry loop try the same code again (transient Wi-Fi failure at

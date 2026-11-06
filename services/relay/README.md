@@ -69,7 +69,14 @@ Relay → client:
 ```json
 { "k": "relay.state", "role": "host|phone", "room": "...", "expiresAt": 0, "ticket": "..." }
 { "k": "peer", "event": "joined|left", "peerId": "..." }
+{ "k": "relay.close", "code": 4003, "reason": "kicked|replaced|room expired" }
 ```
+
+`relay.close` is sent immediately before the socket is closed, and clients act
+on it rather than on the close frame. In production the close frame itself can
+lag by ~11 s: a hibernatable socket's TCP side is torn down when the Durable
+Object is evicted, not when `close()` is called. The phone must not keep
+showing a recording indicator for those seconds.
 
 Limits: 4 phones per room, 512 KB per text frame, one host socket (a restart
 replaces its predecessor).

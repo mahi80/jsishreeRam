@@ -134,13 +134,7 @@ export class RoomDurableObject implements DurableObject {
     // A restarted host replaces its old socket rather than sharing the room.
     for (const ws of this.ctx.getWebSockets()) {
       const att = attachmentOf(ws);
-      if (att?.role === 'host') {
-        try {
-          ws.close(4002, 'replaced');
-        } catch {
-          /* already gone */
-        }
-      }
+      if (att?.role === 'host') this.endSocket(ws, 4002, 'replaced');
     }
 
     const pair = new WebSocketPair();
@@ -183,13 +177,7 @@ export class RoomDurableObject implements DurableObject {
       // A reload replaces the old socket for the same phone.
       for (const ws of phones) {
         const att = attachmentOf(ws);
-        if (att?.role === 'phone' && att.peerId === peerId) {
-          try {
-            ws.close(4002, 'replaced');
-          } catch {
-            /* already gone */
-          }
-        }
+        if (att?.role === 'phone' && att.peerId === peerId) this.endSocket(ws, 4002, 'replaced');
       }
     } else {
       return new Response('unauthorized', { status: 401 });
@@ -274,13 +262,7 @@ export class RoomDurableObject implements DurableObject {
   }
 
   async alarm(): Promise<void> {
-    for (const ws of this.ctx.getWebSockets()) {
-      try {
-        ws.close(4008, 'room expired');
-      } catch {
-        /* already gone */
-      }
-    }
+    for (const ws of this.ctx.getWebSockets()) this.endSocket(ws, 4008, 'room expired');
     this.room = null;
     await this.ctx.storage.deleteAll();
   }
@@ -309,18 +291,31 @@ export class RoomDurableObject implements DurableObject {
     await this.save(room);
     for (const ws of this.phoneSockets()) {
       const att = attachmentOf(ws);
-      if (att?.role === 'phone' && att.peerId === frame.peerId) {
-        try {
-          ws.close(4003, 'kicked');
-        } catch {
-          /* already gone */
-        }
-      }
+      if (att?.role === 'phone' && att.peerId === frame.peerId) this.endSocket(ws, 4003, 'kicked');
     }
   }
 
   private phoneSockets(): WebSocket[] {
     return this.ctx.getWebSockets().filter((ws) => attachmentOf(ws)?.role === 'phone');
+  }
+
+  /**
+   * Tell the client why before closing. The close frame alone is not enough: a
+   * hibernatable socket's FIN can lag until the object is evicted (measured
+   * ~11 s in production), and a phone that keeps showing "recording" for that
+   * long is a consent problem, not a cosmetic one.
+   */
+  private endSocket(ws: WebSocket, code: number, reason: string): void {
+    try {
+      ws.send(JSON.stringify({ k: 'relay.close', code, reason }));
+    } catch {
+      /* already gone */
+    }
+    try {
+      ws.close(code, reason);
+    } catch {
+      /* already gone */
+    }
   }
 
   /**

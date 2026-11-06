@@ -39,8 +39,18 @@ balance of the tree is session 6 (below) and remains green.
   closed tab alike. It now counts only `readyState === OPEN`. Re-verified with 14 targeted checks
   against `wrangler dev` (new code invalidates the old one, reload produces no false `left`, kick
   reaches the host, a closed tab does too).
-- **Not deployed.** `wrangler deploy` needs the user's Cloudflare login; the code is deployment-ready
-  and the README has the exact commands. No Cloudflare secrets are stored in the repo.
+- **DEPLOYED (2026-11-06):** `https://jaishreeram-relay.itcdirect.workers.dev` (wrangler OAuth logged
+  in on this machine; no secrets in the repo). Run the desktop app with
+  `IC_RELAY_URL=https://jaishreeram-relay.itcdirect.workers.dev`. A production pass over WSS
+  (health, PWA assets, room creation, host/phone admission, bidirectional frames, binary flag,
+  one-use token, ticket resume, 4002 replacement, kick + revoked ticket, 12 h TTL) is green.
+- **Production-only defect found by that pass, fixed:** a phone's close frame arrives **~11 s** after
+  a kick, because a hibernatable socket's TCP side is torn down when the Durable Object is evicted,
+  not when `close()` is called. The host learned about the kick instantly and the ticket was dead
+  instantly, but the phone kept showing a red recording bar in the meantime. The DO now sends
+  `{k:'relay.close', code, reason}` before every deliberate close (kick, replacement, expiry) and the
+  PWA acts on that notice immediately and closes its own socket. Do not remove that frame as
+  "redundant with the close code" — it is the only timely signal.
 
 ## ⟶ Session 6 state (2026-08-24)
 
